@@ -1,3 +1,4 @@
+
 name: Build APK
 
 on:
@@ -32,14 +33,14 @@ jobs:
           "$SDKM" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Build the APK
-        working-directory: "Music App"
+        working-directory: music-app
         run: gradle --no-daemon assembleDebug --stacktrace
 
       - name: Name the APK
-        working-directory: "Music App"
+        working-directory: music-app
         run: cp app/build/outputs/apk/debug/app-debug.apk MusicApp.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: MusicApp-APK
-          path: Music App/MusicApp.apk
+          path: music-app/MusicApp.apk
