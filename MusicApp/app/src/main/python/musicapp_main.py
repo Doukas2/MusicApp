@@ -15,7 +15,7 @@ TOKEN = ""        # secret for this run: only this app's own screen can talk to 
 SERVER = None
 LOG_NAME = "music_app_log.txt"
 _cl = {}
-CFG = {"scan": MUSIC_DIR, "dest": MUSIC_DIR, "types": ["mp3"], "folders": [], "active": [], "lastfm": "", "playlists": ""}
+CFG = {"scan": MUSIC_DIR, "dest": MUSIC_DIR, "types": ["mp3"], "folders": [], "active": [], "lastfm": "", "playlists": "", "setup": 0, "move": 0}
 ALL_TYPES = ["mp3", "flac", "m4a", "wav", "mp4", "mkv", "aac", "ogg"]
 KEYS = {"title": "title", "artist": "artist", "album": "album", "genre": "genre", "year": "date", "track": "tracknumber", "albumartist": "albumartist"}
 LOCK = threading.Lock()
@@ -314,9 +314,24 @@ def apply_edits(edits, skips=(), rechecks=(), moves=()):
             if e.get("cover"): set_cover(p, base64.b64decode(e["cover"]))
         except Exception: pass
     pairs = list(rcmv)  # playlists: songs that belonged to a playlist follow their new name
+    cand = [n_ for _, n_ in rcmv]
     for mv in moves:
         s_ = mv.get("src"); n_ = os.path.join(os.path.dirname(s_), mv.get("new", "")) if s_ else None
+        if s_ and os.path.exists(n_): cand.append(n_)
         if s_ and os.path.exists(n_) and not os.path.exists(s_): pairs.append((s_, n_))
+    moved = 0
+    if CFG.get("move") and CFG.get("dest"):   # the dedicated folder chosen in the first-run question
+        dd = os.path.abspath(CFG["dest"]); remap = {}
+        for n_ in cand:
+            try:
+                if os.path.abspath(os.path.dirname(n_)) == dd or not os.path.exists(n_): continue
+                os.makedirs(dd, exist_ok=True); t_ = os.path.join(dd, os.path.basename(n_))
+                if os.path.exists(t_): continue          # never overwrite a song that is already there
+                shutil.move(n_, t_); remap[n_] = t_; moved += 1
+            except Exception: log_exc("move to the dedicated folder")
+        done = {b for _, b in pairs}
+        pairs = [(a, remap.get(b, b)) for a, b in pairs] + [(n_, t_) for n_, t_ in remap.items() if n_ not in done]
+    res["moved"] = moved
     try: res["playlists"] = pl_remap(pairs)
     except Exception: res["playlists"] = []
     res["updated"] = updated; _cl.clear()
@@ -471,6 +486,26 @@ def set_dir(which, path, move=False):
         if path not in CFG["active"]: CFG["active"].append(path)
         CFG["scan"] = CFG["active"][0]
     save_cfg(); _cl.clear()
+
+def finish_setup(move, path="", name=""):
+    """The first-run question: move songs to a dedicated folder after renaming them (off by default)."""
+    if move:
+        if not path:
+            name = re.sub(r'[\\/:*?"<>|]', "", str(name or "")).strip() or "Renamed songs"
+            path = os.path.join(MUSIC_DIR, name)
+        path = os.path.abspath(os.path.expanduser(str(path)))
+        try: os.makedirs(path, exist_ok=True)
+        except Exception as e: return {"error": str(e)}
+        if not CFG.get("playlists"): CFG["playlists"] = pl_dir()      # the playlists stay where they are
+        CFG["dest"] = path; CFG["move"] = 1
+        inside = any(path == a or path.startswith(a.rstrip(os.sep) + os.sep) for a in CFG.get("active", []))
+        if not inside:                                                  # make sure the songs that are moved there are shown
+            if path not in CFG["folders"]: CFG["folders"].append(path)
+            if path not in CFG["active"]: CFG["active"].append(path)
+    else:
+        CFG["move"] = 0
+    CFG["setup"] = 1; save_cfg(); _cl.clear()
+    return {"ok": 1, "path": CFG["dest"], "move": CFG["move"]}
 
 def pick(which):
     uri = bridge_pick_uri()
@@ -1072,6 +1107,11 @@ class H(BaseHTTPRequestHandler):
                     if CFG["active"]: CFG["scan"] = CFG["active"][0]
                     save_cfg(); _cl.clear(); self.send({"ok": 1})
                 elif self.path == "/api/pick": self.send(pick(body["which"]))
+                elif self.path == "/api/pick_path":
+                    uri = bridge_pick_uri(); p = uri_to_path(uri) if uri else None
+                    self.send({"path": p} if p else {"error": "No folder chosen"})
+                elif self.path == "/api/setup": self.send(finish_setup(body.get("move"), body.get("path", ""), body.get("name", "")))
+                elif self.path == "/api/mark": mark(body["path"], body.get("state", "1")); _cl.clear(); self.send({"ok": 1})
                 elif self.path == "/api/rename_plan": self.send(plan())
                 elif self.path == "/api/review_list": self.send(review_list())
                 elif self.path == "/api/review_answer": self.send(review_answer(body["file"], body["ans"], body.get("dir", "now"), body.get("text", ""), body.get("path", "")))
@@ -1101,7 +1141,7 @@ html,body{margin:0;height:100%;background:#151a23}
 .ls,.pl,.pn{overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 .ls{flex:1;min-height:0;padding:8px 18px 160px 10px;user-select:none}
 .r{display:flex;gap:12px;align-items:center;padding:8px 6px;border-radius:12px;cursor:pointer;user-select:none}
-.r.sel,.tk.sel{background:rgba(56,160,255,.14)}
+.r.sel,.tk.sel{background:rgba(56,160,255,.29);border-radius:12px}
 .art{position:relative;width:44px;height:44px;border-radius:10px;background:#2a3140;display:flex;align-items:center;justify-content:center;color:#cfd6e4;flex:none;overflow:hidden}
 .art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .art.on:after{content:"";position:absolute;inset:0;border-radius:inherit;background:rgba(56,160,255,.55)}
@@ -1115,7 +1155,7 @@ html,body{margin:0;height:100%;background:#151a23}
 .hd{display:flex;align-items:center;gap:14px;padding:16px 16px 8px;flex:none}.bk{cursor:pointer;display:flex;padding:4px}.pt{font-size:24px;font-weight:500}
 .pl{flex:1;min-height:0;padding-bottom:30px}
 .ab{display:flex;gap:16px;align-items:center;padding:12px 16px}
-.tk{display:flex;align-items:center;gap:6px;padding:12px 16px 12px 0;cursor:pointer}
+.tk{display:flex;align-items:center;gap:6px;padding:12px 16px 12px 6px;border-radius:12px;cursor:pointer}
 .nm{width:56px;text-align:center;font-size:17px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wrap{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;word-break:break-word}.du{font-size:13px;color:#8a93a5}
 .cv{position:relative;width:150px;height:150px;border-radius:18px;background:#2a3140;margin:8px auto 14px;display:flex;align-items:center;justify-content:center;color:#cfd6e4;overflow:hidden}
 .cv img,.pa img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
@@ -1150,7 +1190,7 @@ html,body{margin:0;height:100%;background:#151a23}
 .fp{position:fixed;inset:0;background:#151a23;z-index:11;display:none;flex-direction:column}
 .fr{display:flex;align-items:center;gap:12px;padding:12px 18px;cursor:pointer;font-size:16px}
 @media(min-width:0){.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}}
-.gt{position:relative;background:#1c2230;border-radius:14px;padding:12px 28px 12px 12px;cursor:pointer;min-height:66px;overflow:hidden}.gt.on{outline:1.5px solid #38a0ff;background:rgba(56,160,255,.14)}
+.gt{position:relative;background:#1c2230;border-radius:14px;padding:12px 28px 12px 12px;cursor:pointer;min-height:66px;overflow:hidden}.gt.on{outline:1.5px solid #38a0ff;background:rgba(56,160,255,.29)}
 .gt.add{display:flex;align-items:center;justify-content:center;color:#38a0ff;padding:12px}.gtn{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gts{font-size:11px;color:#8a93a5;margin-top:4px;word-break:break-all}
 .gx{position:absolute;top:2px;right:6px;color:#8a93a5;font-size:13px;padding:6px}.gck{position:absolute;right:8px;bottom:6px;color:#38a0ff;display:flex}
 #ptr{position:fixed;left:50%;top:96px;width:38px;height:38px;margin-left:-19px;border-radius:50%;background:#2a3140;display:none;align-items:center;justify-content:center;z-index:5;transform:translateY(-50px)}
@@ -1158,7 +1198,7 @@ html,body{margin:0;height:100%;background:#151a23}
 @container (min-width:560px){.pn,.bar{width:42%}.pa{width:120px;margin:28px auto 12px;border-radius:14px}.v{font-size:18px;min-height:24px}.k{font-size:13px;margin-top:14px}.tl{font-size:22px}}
 .ix{display:none;padding:0!important;overflow:hidden;width:30px;border-radius:12px;background:#232a3a;right:6px}
 .spn{width:16px;height:16px;border:2px solid #2c3446;border-top-color:#38a0ff;border-radius:50%;animation:sp .8s linear infinite;flex:none}
-.er.sel{background:rgba(56,160,255,.14)}
+.er.sel{background:rgba(56,160,255,.29)}
 .v[data-ph]:empty:before{content:attr(data-ph);color:#8a93a5}
 .er,.er .v{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .er .v[contenteditable=true]{-webkit-user-select:text;user-select:text}
@@ -1172,6 +1212,9 @@ html,body{margin:0;height:100%;background:#151a23}
 .ft,.ix{z-index:6!important}
 #bb,.bb{z-index:7!important}
 #md2{z-index:10}
+.r,.tk{-webkit-touch-callout:none}
+:is(.r,.tk).sel+:is(.r,.tk).sel{border-top-left-radius:0;border-top-right-radius:0}
+:is(.r,.tk).sel:has(+:is(.r,.tk).sel){border-bottom-left-radius:0;border-bottom-right-radius:0}
 </style></head><body>
 <div class="ph" id="ph">
 <div class="hw" id="hw"><div class="tabs" id="tb"><span data-t="4">Playlists</span><span class="on" data-t="0">Songs</span><span data-t="1">Artists</span><span data-t="2">Albums</span><span data-t="3">Settings</span></div>
@@ -1223,7 +1266,9 @@ function toasts(l){return new Promise(res=>{const b=$('tts');l.forEach((t,i)=>se
 const toast=t=>toasts([t]);
 const rowH=i=>{const on=(msOn&&msel.has(i))||ps.has(i);return'<div class="r'+((open()&&i===cur)||on?' sel':'')+'" data-i="'+i+'">'+tl(on,D[i].p||D[i].ap)+'<div style="min-width:0"><div class="t">'+esc(get(i,'t'))+'</div><div class="s">'+esc(D[i].rc?'Was: '+D[i].old:D[i].a)+'</div></div></div>'};
 const SR=(v,id)=>'<div class="sr">'+ic('search',18)+'<input id="'+id+'" placeholder="Search" autocomplete="off" value="'+esc(v)+'"></div>';
-function setTab(i){tab=i;[...$('tb').children].forEach(x=>x.classList.toggle('on',+x.dataset.t==i));$('srt').style.display=$('sr0').style.display=i==3?'none':'';hw.classList.remove('h');const t=$('tb'),o=t.querySelector('.on');if(o)t.scrollLeft=o.offsetLeft-(t.clientWidth-o.offsetWidth)/2}
+const scrollPos={};let restoreT=null,tabHist=[];
+function rs0(){if(restoreT!==null){const v=scrollPos[restoreT]||0;restoreT=null;ls.scrollTop=v;lastT=v}}
+function setTab(i){if(i!==tab){scrollPos[tab]=ls.scrollTop;restoreT=i;ls.scrollTop=0}tab=i;[...$('tb').children].forEach(x=>x.classList.toggle('on',+x.dataset.t==i));$('srt').style.display=$('sr0').style.display=i==3?'none':'';hw.classList.remove('h');const t=$('tb'),o=t.querySelector('.on');if(o)t.scrollLeft=o.offsetLeft-(t.clientWidth-o.offsetWidth)/2}
 function albs(){const M=new Map();D.forEach(d=>{if(!d.al||d.rn)return;const o=M.get(d.al)||{n:d.al,k:0,ar:new Set(),p:''};o.k++;o.ar.add(d.a);if(!o.p&&d.p)o.p=d.p;M.set(d.al,o)});return[...M.values()].map(o=>({n:o.n,p:o.p,s:[...o.ar].join(', ')+' | '+o.k+(o.k==1?' track':' tracks')}))}
 function artists(){const M=new Map();D.forEach(d=>{if(d.rn)return;const k=d.a||'Unknown',o=M.get(k)||{t:k,n:0,al:new Set(),p:''};o.n++;if(d.al)o.al.add(d.al);if(!o.p&&d.p)o.p=d.p;M.set(k,o)});return[...M.values()].map(o=>({t:o.t,p:o.p,s:o.al.size+(o.al.size==1?' album':' albums')+' | '+o.n+(o.n==1?' track':' tracks')}))}
 const nz=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/ς/g,'σ');const flt=(a,s)=>s?a.filter(x=>nz(x.t+' '+(x.s||'')).includes(nz(s))):a;
@@ -1232,10 +1277,10 @@ function skel(s){let x=nz(s).replace(/ου/g,'u').replace(/μπ/g,'b').replace(/
 let DYM=[];const fz=(a,s)=>{if(!s)return[];const k=skel(s);return k.length>=3?a.filter(x=>{const tx=x.t+' '+(x.s||'');return !nz(tx).includes(nz(s))&&skel(tx).includes(k)}):[]};
 function ord(a,mm){if(!mm)return a;const L=a.filter(x=>!gr(x)).sort((x,y)=>x.t.localeCompare(y.t,'en',{sensitivity:'base'})),G=a.filter(gr).sort((x,y)=>x.t.localeCompare(y.t,'el',{sensitivity:'base'})),g=L.length&&G.length?[{gap:1}]:[];return mm==1?[...L,...g,...G]:[...G,...g,...L]}
 function items(){let a;if(tab==0)a=D.map((d,i)=>({t:d.t,i})).filter(x=>!D[x.i].rn);else if(tab==1)a=artists();else if(tab==4)a=plRows();else a=albs().map(o=>({t:o.n,s:o.s,p:o.p}));DYM=q?ord(fz(a,q),m):[];return ord(flt(a,q),m)}
-function render(){$('fc').style.display=vf?'':'none';$('fc').textContent=(ST.dest||'').split('/').pop()+'  ✕';if(tab==3){renderSet();return}const a=items();const rowX=x=>x.gap?'<div style="height:120px"></div>':tab==0?rowH(x.i):'<div class="r" data-n="'+encodeURIComponent(x.t)+'">'+tl(0,x.p)+'<div style="min-width:0"><div class="t'+(tab==2?' wrap':'')+'">'+esc(x.t)+'</div><div class="s">'+esc(x.s)+'</div></div></div>',dy=DYM.filter(x=>!x.gap);
-ls.innerHTML=(tab==4&&SYN?SYNB:'')+a.map(rowX).join('')+(dy.length?'<div id="dym">'+(a.length?'<div style="height:60px"></div><div style="border-top:1px solid #3a4357;margin:0 6px"></div><div style="height:60px"></div>':'')+'<div style="color:#8a93a5;font-size:13px;padding:0 6px 8px">Did you mean this?</div>'+dy.map(rowX).join('')+'</div>':'')+(a.length||dy.length?'':q?'<div style="padding:30px 12px;color:#8a93a5;font-size:14px">No results</div>':tab==4?PLEMPTY:'<div style="padding:30px 12px;color:#8a93a5;font-size:14px;line-height:1.5">No songs found in<br>'+esc(vf?ST.dest:ST.scan)+'<br><br>Pull down to refresh, or choose another folder in Settings.</div>');$('cnt').textContent=msOn?msel.size+(msel.size==1?' song selected':' songs selected'):a.filter(x=>!x.gap).length+[' songs',' artists',' albums','',' playlists'][tab];$('sl').textContent=NM[m];lmap=null;ftPos()}
+function render(){$('fc').style.display=vf?'':'none';$('fc').textContent=(ST.dest||'').split('/').pop()+'  ✕';if(tab==3){renderSet();rs0();return}const a=items();const rowX=x=>x.gap?'<div style="height:120px"></div>':tab==0?rowH(x.i):'<div class="r" data-n="'+encodeURIComponent(x.t)+'">'+tl(0,x.p)+'<div style="min-width:0"><div class="t'+(tab==2?' wrap':'')+'">'+esc(x.t)+'</div><div class="s">'+esc(x.s)+'</div></div></div>',dy=DYM.filter(x=>!x.gap);
+ls.innerHTML=(tab==4&&SYN?SYNB:'')+a.map(rowX).join('')+(dy.length?'<div id="dym">'+(a.length?'<div style="height:60px"></div><div style="border-top:1px solid #3a4357;margin:0 6px"></div><div style="height:60px"></div>':'')+'<div style="color:#8a93a5;font-size:13px;padding:0 6px 8px">Did you mean this?</div>'+dy.map(rowX).join('')+'</div>':'')+(a.length||dy.length?'':q?'<div style="padding:30px 12px;color:#8a93a5;font-size:14px">No results</div>':tab==4?PLEMPTY:'<div style="padding:30px 12px;color:#8a93a5;font-size:14px;line-height:1.5">No songs found in<br>'+esc(vf?ST.dest:ST.scan)+'<br><br>Pull down to refresh, or choose another folder in Settings.</div>');$('cnt').textContent=msOn?msel.size+(msel.size==1?' song selected':' songs selected'):a.filter(x=>!x.gap).length+[' songs',' artists',' albums','',' playlists'][tab];$('sl').textContent=NM[m];lmap=null;rs0();ftPos()}
 const srow=(n,nm)=>'<div class="sw" data-w="'+n+'">'+ic('folder',22)+'<div style="min-width:0"><div>'+nm+'</div><div class="s" style="word-break:break-all">'+esc(ST[n])+'</div></div></div>';
-function renderSet(){const st=ls.scrollTop;ls.innerHTML='<div style="padding:4px 8px 0"><div class="sh">Folders with songs</div><div class="grid">'+(ST.folders||[]).map(p=>{const on=(ST.active||[]).includes(p);return'<div class="gt'+(on?' on':'')+'" data-fp="'+esc(p)+'"><span class="gx" data-rm="'+esc(p)+'">✕</span><div class="gtn">'+esc(p.split('/').pop()||p)+'</div><div class="gts">'+esc(p.replace('/storage/emulated/0','Internal storage'))+'</div>'+(on?'<div class="gck">'+ic('check',16)+'</div>':'')+'</div>'}).join('')+'<div class="gt add" data-add="1">'+ic('plus',22)+'<span style="margin-left:6px">Add folder</span></div></div><div class="nt">Tap folders to choose which ones are shown. Songs from all the selected folders appear together.</div><button class="bt" id="adv" style="width:100%;flex:none;padding:12px 0;margin-top:22px">Advanced settings</button><div class="nt">Folders the app uses, file types and the Last.fm key. The app remembers your choices.</div><div style="height:60px"></div></div>';ls.scrollTop=st;ftPos()}
+function renderSet(){const st=ls.scrollTop;ls.innerHTML='<div style="padding:4px 8px 0"><div class="sh">Folders with songs</div><div class="grid">'+(ST.folders||[]).map(p=>{const on=(ST.active||[]).includes(p);return'<div class="gt'+(on?' on':'')+'" data-fp="'+esc(p)+'"><span class="gx" data-rm="'+esc(p)+'">✕</span><div class="gtn">'+esc(p.split('/').pop()||p)+'</div><div class="gts">'+esc(p.replace('/storage/emulated/0','Internal storage'))+'</div>'+(on?'<div class="gck">'+ic('check',16)+'</div>':'')+'</div>'}).join('')+'<div class="gt add" data-add="1">'+ic('plus',22)+'<span style="margin-left:6px">Add folder</span></div></div><div class="nt">Tap folders to choose which ones are shown. Songs from all the selected folders appear together.</div><button class=\"bt\" id=\"rnset\" style=\"width:100%;flex:none;padding:12px 0;margin-top:22px\">After renaming</button><div class=\"nt\">Choose whether renamed songs are moved to a dedicated folder.</div><button class="bt" id="adv" style="width:100%;flex:none;padding:12px 0;margin-top:22px">Advanced settings</button><div class="nt">Folders the app uses, file types and the Last.fm key. The app remembers your choices.</div><div style="height:60px"></div></div>';ls.scrollTop=st;ftPos()}
 function chooseFolder(w){pop('<div style="font-size:18px;font-weight:500;margin-bottom:6px">Choose folder</div><button class="bsv" style="width:100%;margin-top:10px;flex:none" id="c1">Choose a folder</button><button class="bc" style="width:100%;margin-top:10px;flex:none" id="c2">Browse inside the app</button><button class="bc" style="width:100%;margin-top:10px;flex:none;border-color:transparent" id="c3">Cancel</button>',()=>{$('c3').onclick=()=>md.style.display='none';$('c2').onclick=()=>browse(w,ST[w]);$('c1').onclick=async()=>{pop('<div style="font-size:18px">Opening the folder picker…</div><div style="color:#8a93a5;margin-top:10px;font-size:14px">Choose a folder, then tap Use this folder.</div>');const r=await api('/api/pick',{which:w});if(r.path){md.style.display='none';ST[w]=r.path;await load()}else pop('<div style="word-break:break-word">'+esc(r.error||'No folder chosen')+'</div><button class="bsv" style="width:100%;margin-top:14px;flex:none" id="c4">Browse inside the app instead</button><button class="bc" style="width:100%;margin-top:10px;flex:none" onclick="$(\'md\').style.display=\'none\'">Cancel</button>',()=>$('c4').onclick=()=>browse(w,ST[w]))}})}
 let fw='scan',fcur='';
 async function browse(w,p){const r=await api('/api/ls?path='+encodeURIComponent(p||''));if(r.error){pop('<div>'+esc(r.error)+'</div>'+okb());return}fw=w;fcur=r.path;md.style.display='none';$('ftl').textContent=({scan:'Scan folder',dest:'Destination folder',review_now:'Review now folder',to_review:'To review folder',playlists:'Playlists folder'})[w]||'Folder';$('fth').textContent=r.path;$('ffl').innerHTML=r.dirs.map(d=>'<div class="fr" data-f="'+esc(d)+'">'+ic('folder',22)+esc(d)+'</div>').join('')||'<div class="fr" style="color:#8a93a5">No subfolders</div>';$('fp').style.display='flex'}
@@ -1248,7 +1293,9 @@ const asel=new Set();
 function exitAs(){asel.clear();if(!msOn)mb.style.display='none';fabU();if(page)rp()}
 async function removeFromAlbum(){const L=[...asel].map(i=>D[i]);L.forEach(d=>d.al='');asel.clear();mb.style.display='none';await persist(L);toast(L.length+(L.length==1?' song':' songs')+' removed from the album');const n=page.n;if(!D.some(d=>!d.rn&&d.al===n)){page=page.prev||null;renderPage()}else{fabU();rp()}render()}
 function exitMs(){msOn=false;msel.clear();mb.style.display='none';fabU();render()}
-function enterMs(i){if(open()){discard();pn.style.display='none'}msOn=true;msel=new Set([i]);mb.style.display='flex';fabU();render()}
+function msRow(r,i){const on=msel.has(i);r.classList.toggle('sel',on);const a=r.querySelector('.art');if(a){a.classList.toggle('on',on);let k=a.querySelector('.tk2');if(on&&!k){k=document.createElement('span');k.className='tk2';k.innerHTML=ic('check',26);a.appendChild(k)}else if(!on&&k)k.remove()}}
+function cntMs(){$('cnt').textContent=msel.size+(msel.size==1?' song selected':' songs selected')}
+function enterMs(i){const was=open();if(was){discard();pn.style.display='none'}msOn=true;msel=new Set([i]);mb.style.display='flex';fabU();const r=!was&&tab==0?ls.querySelector('.r[data-i="'+i+'"]'):null;if(r){msRow(r,i);cntMs()}else render()}
 const firstP=L=>{const d=L.map(i=>D[i]).find(d=>d.p);return d?d.p:''};
 function albumRow(a,L){const y=L.map(i=>D[i].y).find(Boolean)||'Unknown';return'<div class="ab" data-al="'+encodeURIComponent(a||'')+'" style="cursor:pointer"><div class="art big">'+ic('music',30)+img(firstP(L))+'</div><div><div class="t wrap" style="font-size:18px">'+esc(a||'Unknown album')+'</div><div class="s" style="font-size:15px">'+esc(y)+'</div></div></div>'}
 function trk(i,sa){return'<div class="tk'+((open()&&i===cur)||asel.has(i)?' sel':'')+'" data-i="'+i+'"><div class="nm">'+num(i)+'</div><div style="flex:1;min-width:0"><div class="t" style="font-size:17px">'+esc(get(i,'t'))+'</div>'+(sa?'<div class="s" style="font-size:15px">'+esc(D[i].a)+'</div>':'')+'</div><div class="du">'+esc(D[i].len)+'</div></div>'}
@@ -1317,14 +1364,14 @@ pg.addEventListener('focusout',e=>{const d=e.target.dataset&&e.target.dataset.ed
 pg.addEventListener('keydown',e=>{if(e.key=='Enter'&&e.target.dataset&&e.target.dataset.ed){e.preventDefault();e.target.blur()}});
 let lp=null,dr=null,ps2=[0,0];
 pg.addEventListener('pointerdown',e=>{const r=e.target.closest('.er');if(r&&!e.target.isContentEditable){ps2=[e.clientX,e.clientY];lp=setTimeout(()=>{dmv=0;dr=r;r.style.outline='1.5px solid #9aa3b5';r.style.background='#1d2331'},450)}
-const q2=e.target.closest('.r[data-i]');if(q2&&page&&page.k=='rn'){pp=[e.clientX,e.clientY];plt=setTimeout(()=>{plt=null;plong=1;if(open()){discard();pn.style.display='none'}ps.add(+q2.dataset.i);rp()},600)}});
+const q2=e.target.closest('.r[data-i]');if(q2&&page&&page.k=='rn'){pp=[e.clientX,e.clientY];plt=setTimeout(()=>{plt=null;plong=1;if(open()){discard();pn.style.display='none'}ps.add(+q2.dataset.i);rp()},350)}});
 pg.addEventListener('pointermove',e=>{if(dr){if(Math.hypot(e.clientX-ps2[0],e.clientY-ps2[1])>10)dmv=1;const rw=$('rows'),nx=[...rw.children].filter(x=>x!==dr).find(x=>{const b=x.getBoundingClientRect();return e.clientY<b.top+b.height/2});rw.insertBefore(dr,nx||null)}else{if(lp&&Math.hypot(e.clientX-ps2[0],e.clientY-ps2[1])>8){clearTimeout(lp);lp=null}if(plt&&Math.hypot(e.clientX-pp[0],e.clientY-pp[1])>8){clearTimeout(plt);plt=null}}});
 const endD=()=>{clearTimeout(lp);lp=null;clearTimeout(plt);plt=null;if(dr){if(page&&page.k=='ped'&&!dmv){const kk=+dr.dataset.k;dr.style.outline='';dr.style.background='';dr=null;plTogD(kk);noC=1;setTimeout(()=>noC=0,300);rp();return}const o=[...$('rows').children].map(x=>+x.dataset.k);page.rows.sort((a,b)=>o.indexOf(a.k)-o.indexOf(b.k));page.rows.forEach((r,p)=>{if(!r.typed)r.num=String(p+1)});dr=null;noC=1;setTimeout(()=>noC=0,300);rp()}};
 pg.addEventListener('pointerup',endD);pg.addEventListener('pointercancel',endD);
 pg.addEventListener('touchmove',e=>{if(dr)e.preventDefault()},{passive:false});
 let pqT=null;pg.oninput=e=>{if(e.target.id=='pq'){page.q=e.target.value;clearTimeout(pqT);pqT=setTimeout(fillPk,120)}};
 let alt=null,ap0=[0,0];
-pg.addEventListener('pointerdown',e=>{const t=e.target.closest('.tk[data-i]');if(!t||!page||(page.k!='al'&&page.k!='pl'))return;ap0=[e.clientX,e.clientY];alt=setTimeout(()=>{alt=null;plong=1;if(open()){discard();pn.style.display='none'}asel.add(+t.dataset.i);mb.style.display='flex';fabU();rp()},600)});
+pg.addEventListener('pointerdown',e=>{const t=e.target.closest('.tk[data-i]');if(!t||!page||(page.k!='al'&&page.k!='pl'))return;ap0=[e.clientX,e.clientY];alt=setTimeout(()=>{alt=null;plong=1;if(open()){discard();pn.style.display='none'}asel.add(+t.dataset.i);mb.style.display='flex';fabU();rp()},350)});
 pg.addEventListener('pointermove',e=>{if(alt&&Math.hypot(e.clientX-ap0[0],e.clientY-ap0[1])>8){clearTimeout(alt);alt=null}});
 ['pointerup','pointercancel'].forEach(n=>pg.addEventListener(n,()=>{clearTimeout(alt);alt=null}));
 let qT=null;$('q').oninput=e=>{q=e.target.value;clearTimeout(qT);qT=setTimeout(render,120)};
@@ -1338,14 +1385,14 @@ function fld(i,k,f){const d=D[i],v=f=='p'?(d.rn?ST.dest+'/'+d.new:d.p):f=='sz'?d
 function prevSec(d){return'<div style="height:22px"></div><div style="border-top:.5px solid #3a4357"></div><div class="k">Previous title</div><div class="v" id="prv" style="cursor:pointer;margin-top:4px">'+esc(d.old)+'</div><button class="bsv" id="prs" style="display:none;width:100%;margin-top:14px;flex:none">Save</button>'}
 function openP(i){cur=i;const d=D[i];pn.innerHTML='<div style="position:sticky;top:0;height:0;z-index:7"><div id="cx" role="button" aria-label="Close" style="position:absolute;right:-4px;top:10px;color:#fff;padding:6px;cursor:pointer;filter:drop-shadow(0 0 3px rgba(0,0,0,.6))">'+ic('x',24)+'</div></div><div id="pimg" class="pa">'+ic('music',48)+img(d.p||d.ap)+'</div><div class="v tl" data-f="t" data-e="1">'+esc(get(i,'t'))+'</div>'+F.map(x=>fld(i,x[0],x[1])).join('')+'<div style="height:26px"></div><div style="border-top:.5px solid #3a4357"></div>'+fld(i,'Format','f')+fld(i,'Size','sz')+fld(i,'Location','p')+(d.rn?prevSec(d):'')+'<div style="height:110px"></div>';pn.style.display='block';render();if(page)rp();$('cx').onclick=closeP}
 let lng=0,lt=null,lp0=[0,0];
-ls.addEventListener('pointerdown',e=>{const r=e.target.closest('.r[data-i]');if(!r||tab!=0)return;lp0=[e.clientX,e.clientY];lt=setTimeout(()=>{lt=null;lng=1;enterMs(+r.dataset.i)},1000)});
+ls.addEventListener('pointerdown',e=>{const r=e.target.closest('.r[data-i]');if(!r||tab!=0)return;lp0=[e.clientX,e.clientY];lt=setTimeout(()=>{lt=null;lng=1;enterMs(+r.dataset.i)},350)});
 ls.addEventListener('pointermove',e=>{if(lt&&Math.hypot(e.clientX-lp0[0],e.clientY-lp0[1])>8){clearTimeout(lt);lt=null}});
 ['pointerup','pointercancel'].forEach(n=>ls.addEventListener(n,()=>{clearTimeout(lt);lt=null}));
 ls.onclick=e=>{mn.style.display='none';if(tab==3){const c=e.target.closest('.ck'),w=e.target.closest('.sw'),rm=e.target.closest('[data-rm]'),fp=e.target.closest('[data-fp]'),ad=e.target.closest('[data-add]');
 if(c){const k=c.dataset.k;ST.types=ST.types.includes(k)?ST.types.filter(x=>x!=k):[...ST.types,k];api('/api/settings',{types:ST.types}).then(()=>load())}
 else if(rm){const p=rm.dataset.rm;ST.folders=ST.folders.filter(x=>x!==p);ST.active=ST.active.filter(x=>x!==p);if(!ST.active.length&&ST.folders.length)ST.active=[ST.folders[0]];api('/api/settings',{folders:ST.folders,active:ST.active}).then(()=>load())}
 else if(fp){const p=fp.dataset.fp,on=ST.active.includes(p);if(on&&ST.active.length==1){toast('Keep at least one folder selected');return}ST.active=on?ST.active.filter(x=>x!==p):[...ST.active,p];api('/api/settings',{active:ST.active}).then(()=>load())}
-else if(ad)chooseFolder('scan');else if(w)chooseFolder(w.dataset.w);return}if(lng){lng=0;return}const r=e.target.closest('.r');if(!r)return;if(r.dataset.i!==undefined){const i=+r.dataset.i;if(msOn){msel.has(i)?msel.delete(i):msel.add(i);if(!msel.size)exitMs();else render()}else pick(i)}else go({k:tab==1?'ar':tab==4?'pl':'al',n:decodeURIComponent(r.dataset.n)})};
+else if(ad)chooseFolder('scan');else if(w)chooseFolder(w.dataset.w);return}if(lng){lng=0;return}const r=e.target.closest('.r');if(!r)return;if(r.dataset.i!==undefined){const i=+r.dataset.i;if(msOn){msel.has(i)?msel.delete(i):msel.add(i);if(!msel.size)exitMs();else{msRow(r,i);cntMs()}}else pick(i)}else go({k:tab==1?'ar':tab==4?'pl':'al',n:decodeURIComponent(r.dataset.n)})};
 $('mc').onclick=()=>{if(asel.size)exitAs();else exitMs()};
 pn.onclick=e=>{if(e.target.closest('#pimg')){const d=D[cur];if(d.rn){toast('You can change the photo after the songs are renamed');return}pickPhoto(async c=>{const r=await setCover(d.p,c);if(r.error){pop('<div>'+esc(r.error)+'</div>'+okb());return}artV=Date.now();const i=cur;cur=-1;openP(i);toast('Photo updated')});return}
 if(e.target.closest('#prv')){const p=$('prv'),on=p.classList.toggle('hl');$('prs').style.display=on?'block':'none';return}
@@ -1359,20 +1406,32 @@ else if(f=='t'){const i=v.lastIndexOf(' - ');if(i>0){const first=v.slice(i+3).sp
 sync()};
 document.addEventListener('click',e=>{if(!open())return;const t=e.target;if(pn.contains(t)||bar.contains(t)||md.contains(t)||$('fp').contains(t)||(t.closest&&t.closest('.tt2,.r[data-i],.tk[data-i]')))return;e.stopPropagation();e.preventDefault();closeP()},true);
 pn.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();e.target.blur()}};
-$('bsv').onclick=async()=>{const d=D[cur],oldAl=d.al,L=[d];Object.assign(d,pend);if(d.rn){d.ed={...(d.ed||{}),...pend}}else{if(pend.al!==undefined){if(oldAl)D.forEach(x=>{if(!x.rn&&x!==d&&x.al===oldAl){x.al=pend.al;L.push(x)}});else if(pend.al&&pend.a===undefined){const mate=D.find(x=>!x.rn&&x!==d&&x.al===pend.al&&x.a);if(mate&&mate.a!==d.a)setArtist(d,mate.a)}}if(!await persist(L))return}pend={};sync();plSyncRows();const i=cur;cur=-1;openP(i);toast('Saved')};
+$('bsv').onclick=async()=>{const d=D[cur],oldAl=d.al,L=[d],chg={...pend};Object.assign(d,pend);if(d.rn){d.ed={...(d.ed||{}),...pend}}else{if(pend.al!==undefined){if(oldAl)D.forEach(x=>{if(!x.rn&&x!==d&&x.al===oldAl){x.al=pend.al;L.push(x)}});else if(pend.al&&pend.a===undefined){const mate=D.find(x=>!x.rn&&x!==d&&x.al===pend.al&&x.a);if(mate&&mate.a!==d.a)setArtist(d,mate.a)}}if(!await persist(L))return;if(page&&page.k=='rn'&&page.rt==1&&Object.keys(chg).length){await toRenamed(d,chg);return}}pend={};sync();plSyncRows();const i=cur;cur=-1;openP(i);toast('Saved')};
+async function toRenamed(d,chg){const base=d.p.split('/').pop(),ex0=(base.match(/\.[^.]+$/)||[''])[0],nm=String(d.t||'').replace(/[\\\/:*?"<>|]/g,'').trim(),nw=(nm||stem(base))+ex0;
+ const r=await api('/api/mark',{path:d.p,state:'1'});if(r&&r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}
+ d.ma='1';page.rev=(page.rev||[]).filter(x=>x.path!==d.p);
+ const it={t:d.t,a:d.a,al:d.al,g:d.g,y:d.y,tr:d.tr,len:d.len,f:d.f,sz:d.sz,p:'',ap:d.p,old:stem(base),of:base,new:nw,rc:1,rn:1,ed:{...chg}},ex=D.findIndex(x=>x.rn&&x.ap===d.p);
+ if(ex>=0)D[ex]=Object.assign(D[ex],it);else D.push(it);
+ pend={};sync();cur=-1;pn.style.display='none';render();rp();toast('Saved. Moved to Renamed songs')}
 $('bc').onclick=()=>{discard();const i=cur;cur=-1;openP(i)};
-$('tb').onclick=e=>{const s=e.target.closest('span');if(!s)return;discard();if(msOn)exitMs();setTab(+s.dataset.t);pn.style.display='none';mn.style.display='none';page=null;renderPage();render()};
+function goTab(t,hist){discard();if(msOn)exitMs();if(hist&&t!==tab){tabHist=tabHist.filter(x=>x!==t&&x!==tab);tabHist.push(tab)}setTab(t);pn.style.display='none';mn.style.display='none';page=null;renderPage();render()}
+$('tb').onclick=e=>{const s=e.target.closest('span');if(!s)return;goTab(+s.dataset.t,1)};
 $('sb').onclick=()=>{m=(m+1)%3;render()};
 $('fc').onclick=async()=>{vf=0;await load();toast('Showing the scan folder')};
 fab.onclick=()=>{const k0=page&&page.k;if(k0=='al'){openEd(page.n);return}if(k0=='pl'){openPlEd(page.n);return}if(mn.style.display=='block'){mn.style.display='none';return}const k=k0=='pa'?3:k0=='ar'?4:msOn?5:tab==4?6:tab;mn.style.bottom=(msOn&&!page?144:84)+'px';mn.innerHTML=SHOW[k].map(i=>'<div class="mi" data-i="'+i+'">'+ic(OPT[i][1],20)+OPT[i][0]+'</div>').join('');mn.style.display='block'};
 mn.onclick=e=>{const o=e.target.closest('.mi');if(!o)return;mn.style.display='none';const i=+o.dataset.i;if(i==0)quick();else if(i==1)addArtist();else if(i==2){if(msOn)go({k:'pa',src:{sel:new Set(msel),selA:new Set()}});else go(np({k:'pk',mode:'songs'}))}else if(i==3)go(np({k:'pk',mode:'albums',sub:1}));else if(i==4)newAlbum();else if(i==5)go({k:'el'});else if(i==6)go(np({k:'pk',mode:'to',target:page.n}));else if(i==7)exportNames();else if(i==8){if(msOn)plAsk(n=>{const sl=[...msel];exitMs();openNewPl(n,sl)});else createPl()}else if(i==9)editPlPick();else if(i==10)importPl();else if(i==11)exportPlPick()};
 function addArtist(){const inPa=page&&page.k=='pa';pop('<div style="font-size:18px;font-weight:500">Add new artist</div><div style="font-size:13px;color:#8a93a5;margin-top:14px">Artist name</div><input class="in" id="nm" autocomplete="off"><div id="er" style="font-size:13px;color:#ff9a9a;min-height:18px;margin:4px 0 8px"></div><div style="display:flex;gap:10px"><button class="bc" id="ac">Cancel</button><button class="bsv" id="ax">'+(inPa?'Save':'Next')+'</button></div>',()=>{const i=$('nm'),er=$('er');i.focus();i.oninput=()=>er.textContent='';$('ac').onclick=()=>{md.style.display='none'};$('ax').onclick=()=>{const v=i.value.trim();if(!v){er.textContent='Enter an artist name';return}if(D.some(d=>(d.a||'').toLowerCase()==v.toLowerCase())){er.textContent='That artist already exists';return}md.style.display='none';if(inPa)finish(page.src||page.prev,v);else go(np({k:'pk',mode:'new',target:v}))}})}
-let RNtimer=null;
-async function quick(){SK=[];ps.clear();let p=0;pop('<div style="font-size:18px;font-weight:500">Renaming songs</div><div style="margin-top:22px;font-size:13px;color:#8a93a5;text-align:right" id="pc">0%</div><div style="height:8px;background:#2c3446;border-radius:4px;margin-top:6px"><div id="pb" style="height:8px;width:0;background:#38a0ff;border-radius:4px;transition:width .3s"></div></div><div style="color:#8a93a5;margin-top:12px;font-size:13px">Checking your songs…</div>');
-RNtimer=setInterval(()=>{p=Math.min(90,p+(90-p)*.08+.4);$('pc').textContent=Math.round(p)+'%';$('pb').style.width=p+'%'},300);
-const r=await api('/api/rename_plan',{});clearInterval(RNtimer);
+function smoothBar(){const t0=performance.now();let v=0,fin=0,stop=0,res=null,last=-1,done=0;
+ const end=()=>{done=1;if(res)res()};
+ const upd=()=>{const pc=$('pc'),pb=$('pb');if(!pc||!pb)return false;const n=Math.round(v);if(n!==last){last=n;pc.textContent=n+'%'}pb.style.width=v.toFixed(2)+'%';return true};
+ const step=now=>{if(stop){done=1;return}const tg=fin?100:90*(1-Math.exp(-(now-t0)/9000));v+=(tg-v)*(fin?.16:.05);if(v>99.6)v=100;if(!upd()){end();return}if(fin&&v>=100){end();return}requestAnimationFrame(step)};
+ requestAnimationFrame(step);
+ return{stop:()=>{stop=1},finish:()=>new Promise(r=>{if(done){r();return}res=r;fin=1})}}
+async function quick(){SK=[];ps.clear();let p=0;pop('<div style="font-size:18px;font-weight:500">Renaming songs</div><div style="margin-top:22px;font-size:13px;color:#8a93a5;text-align:right" id="pc">0%</div><div style="height:8px;background:#2c3446;border-radius:4px;margin-top:6px"><div id="pb" style="height:8px;width:0;background:#38a0ff;border-radius:4px;will-change:width"></div></div><div style="color:#8a93a5;margin-top:12px;font-size:13px">Checking your songs…</div>');
+const SB=smoothBar();
+const r=await api('/api/rename_plan',{});if(r.error)SB.stop();
 if(r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}
-$('pc').textContent='100%';$('pb').style.width='100%';await new Promise(s=>setTimeout(s,350));
+await SB.finish();await new Promise(s=>setTimeout(s,250));
 D=D.filter(d=>!d.rn);D=r.items.map(it=>({t:it.title,a:it.artist,al:it.album||'',g:it.genre||'',y:it.year||'',tr:it.track||'',len:it.len||'',f:FM[it.format]||it.format,sz:it.size||'',p:'',ap:it.src||'',old:stem(it.old),of:it.old,new:it.new,rc:it.recheck?1:0,rn:1})).concat(D);
 md.style.display='none';discard();pn.style.display='none';cur=-1;page=null;go({k:'rn',rev:r.rev||[],rt:0});render()}
 $('pkc').onclick=()=>{ps.clear();renderPage()};
@@ -1577,7 +1636,7 @@ function pasteAi(){pop('<div style="font-size:18px;font-weight:500">Paste an AI 
   if(miss.length)setTimeout(()=>plNotFound(miss,ids.length),150)}})}
 
 /* ---- long press to select in the export list; hold-to-select reset ---- */
-pg.addEventListener('pointerdown',e=>{const r=e.target.closest('[data-pll]');if(!r||!page||page.k!='pll'||page.mode!='export')return;ep0=[e.clientX,e.clientY];elt=setTimeout(()=>{elt=null;plong=1;page.psel.add(decodeURIComponent(r.dataset.pll));rp()},600)});
+pg.addEventListener('pointerdown',e=>{const r=e.target.closest('[data-pll]');if(!r||!page||page.k!='pll'||page.mode!='export')return;ep0=[e.clientX,e.clientY];elt=setTimeout(()=>{elt=null;plong=1;page.psel.add(decodeURIComponent(r.dataset.pll));rp()},350)});
 pg.addEventListener('pointermove',e=>{if(elt&&Math.hypot(e.clientX-ep0[0],e.clientY-ep0[1])>8){clearTimeout(elt);elt=null}});
 ['pointerup','pointercancel'].forEach(n=>pg.addEventListener(n,()=>{clearTimeout(elt);elt=null;setTimeout(()=>{plong=0},150)}));
 $('ebc').onclick=()=>{page.psel.clear();rp()};
@@ -1612,14 +1671,47 @@ function advEdit(k){const lab=ADV.find(x=>x[0]==k)[1],cur=(ST.eff||{})[k]||'';
   $('ax1').onclick=advSet;$('ab').onclick=()=>chooseFolder(k);
   if($('ad'))$('ad').onclick=async()=>{const r=await api('/api/setdir',{which:k,path:''});if(r.error){$('aer').textContent=r.error;return}await advSet()};
   $('ax2').onclick=async()=>{const v=$('ap').value.trim();if(!v){$('aer').textContent='Enter a folder path';return}const r=await api('/api/setdir',{which:k,path:v,move:1});if(r.error){$('aer').textContent=r.error;return}toast('Saved');await load();await advSet()}})}
-ls.addEventListener('click',e=>{if(e.target.closest('#adv'))advSet()});
+ls.addEventListener('click',e=>{if(e.target.closest('#adv'))advSet();if(e.target.closest('#rnset'))setupAsk(1)});
 (function(){function show(m){try{if(window.Android&&Android.logError)Android.logError(m)}catch(e){}try{fetch('/api/log',{method:'POST',body:JSON.stringify({msg:m})})}catch(e){}let b=document.getElementById('crashbox');if(!b){b=document.createElement('div');b.id='crashbox';b.style.cssText='position:fixed;left:8px;right:8px;top:8px;z-index:99999;background:#5a1620;color:#fff;border-radius:12px;padding:12px;font:12px/1.35 monospace;max-height:50vh;overflow:auto;white-space:pre-wrap;word-break:break-word';document.body.appendChild(b)}b.textContent='Something went wrong (saved to the log file). Tap to close.\n\n'+m;b.onclick=()=>b.remove()}window.__crash=show;window.addEventListener('error',e=>show((e.message||'error')+' at line '+(e.lineno||'?')));window.addEventListener('unhandledrejection',e=>show('Promise error: '+((e.reason&&e.reason.message)||e.reason)));window.androidBack=function(){try{if(md.style.display=='flex'){md.style.display='none';return true}if(page&&page.prev){page=page.prev;mn.style.display='none';renderPage();return true}}catch(e){}return false}})();
 function rnReview(){const by=pmap(),seen=new Set(),rows=[];(page.rev||[]).forEach(x=>{const i=by.get(x.path);if(i!==undefined&&!seen.has(i)){seen.add(i);rows.push({i,why:x.why,tag:0})}});
  D.forEach((d,i)=>{if(!d.rn&&d.ma=='review'&&!seen.has(i)){seen.add(i);rows.push({i,why:'',tag:1})}});
  if(!rows.length)return'<div style="padding:24px 12px;color:#8a93a5;font-size:14px;line-height:1.5">No songs to review.</div>';
  return(rows.some(x=>x.tag)?'<div style="display:flex;justify-content:flex-end;padding:0 8px 8px"><button class="bt" id="rtry" style="flex:none;padding:8px 14px">Rename these again</button></div>':'')+rows.map(x=>'<div class="r'+((open()&&x.i===cur)?' sel':'')+'" data-i="'+x.i+'">'+tl(0,D[x.i].p)+'<div style="min-width:0"><div class="t">'+esc(get(x.i,'t'))+'</div><div class="s">'+esc(x.tag?'Marked to review':'Will be marked to review'+(x.why?': '+x.why:''))+'</div></div></div>').join('')}
 async function rnRetry(){const ps_=D.filter(d=>!d.rn&&d.ma=='review').map(d=>d.p);if(!ps_.length)return;await api('/api/review_retry',{paths:ps_});dropRn();page=null;await load();quick()}
+let sdSel=null;
+function setupAsk(fromSet){
+ sdSel=null;let on=!!(fromSet&&ST.move);if(on&&ST.dest)sdSel={path:ST.dest};
+ const shortP=p=>String(p||'').replace('/storage/emulated/0','Internal storage');
+ pop('<div style="font-size:18px;font-weight:500">After renaming</div><div style="font-size:14px;color:#8a93a5;margin:10px 0 14px;line-height:1.45">By default, renamed songs stay where they are.</div><div class="ck'+(on?' on':'')+'" id="smv" style="align-items:flex-start"><div class="bx" style="margin-top:2px;flex:none">'+(on?'✓':'')+'</div><div>Move songs to a dedicated folder after renaming them</div></div><div id="sfl" style="display:'+(on?'block':'none')+';margin-top:14px"><div class="nt" id="sfp" style="margin:0 0 10px;word-break:break-all">'+(sdSel?esc(shortP(sdSel.path)):'No folder chosen yet')+'</div><div style="display:flex;gap:10px"><button class="bt" id="sfn">Create a new folder</button><button class="bt" id="sfc">Choose a folder</button></div><div id="sfm" style="display:none;margin-top:12px"><div style="font-size:13px;color:#8a93a5">Folder name (it is created inside Music)</div><input class="in" id="sfi" autocomplete="off" value="Renamed songs"><button class="bsv" id="sfk" style="width:100%;margin-top:10px;flex:none">Use this name</button></div></div><div id="sfe" style="font-size:13px;color:#ff9a9a;min-height:18px;margin-top:10px"></div><div style="display:flex;gap:10px;margin-top:6px">'+(fromSet?'<button class="bc" id="sfx">Cancel</button>':'')+'<button class="bsv" id="sgo">Continue</button></div>',()=>{
+  const er=t=>{$('sfe').textContent=t||''};
+  $('smv').onclick=()=>{on=!on;$('smv').classList.toggle('on',on);$('smv').querySelector('.bx').textContent=on?'✓':'';$('sfl').style.display=on?'block':'none';er('')};
+  $('sfn').onclick=()=>{$('sfm').style.display='block';$('sfi').focus();er('')};
+  $('sfk').onclick=()=>{const nm=$('sfi').value.replace(/[\\\/:*?"<>|]/g,'').trim();if(!nm){er('Enter a folder name');return}sdSel={name:nm};$('sfp').textContent='New folder: Music/'+nm;$('sfm').style.display='none';er('')};
+  $('sfc').onclick=async()=>{er('');const r=await api('/api/pick_path',{});if(r&&r.path){sdSel={path:r.path};$('sfp').textContent=shortP(r.path);$('sfm').style.display='none'}else er((r&&r.error)||'No folder chosen')};
+  if($('sfx'))$('sfx').onclick=()=>{md.style.display='none'};
+  $('sgo').onclick=async()=>{if(on&&!sdSel){er('Choose or create a folder first');return}const r=await api('/api/setup',{move:on?1:0,path:(sdSel&&sdSel.path)||'',name:(sdSel&&sdSel.name)||''});if(!r||r.error){er((r&&r.error)||'Could not save');return}md.style.display='none';await load();toast(on?'Renamed songs will be moved to '+String(r.path||'').split('/').pop():'Renamed songs will stay where they are')};
+ })}
+window.androidBack=function(){try{
+ if($('fp').style.display=='flex'){$('fp').style.display='none';return true}
+ const dlg=x=>{if(x.style.display!='flex')return false;const bs=[...x.querySelectorAll('button')],c=bs.find(b=>/^cancel$/i.test(b.textContent.trim()))||bs.find(b=>/^(ok|close)$/i.test(b.textContent.trim()));if(c)c.click();return true};
+ if(dlg($('md2'))||dlg(md))return true;
+ if(mn.style.display=='block'){mn.style.display='none';return true}
+ const ae=document.activeElement;if(ae&&ae.isContentEditable){ae.blur();return true}
+ if(open()){closeP();return true}
+ if(page){
+  if(page.k=='pll'&&page.psel&&page.psel.size){page.psel.clear();rp();return true}
+  if(asel.size){exitAs();return true}
+  if(page.k=='rn'&&ps.size){ps.clear();renderPage();return true}
+  if(page.k=='rn'){$('rc').click();return true}
+  if(page.k=='pk'&&page.open){page.open=null;renderPage();return true}
+  if(page.k=='pk'||page.k=='ed'||page.k=='ped'){$('xc').click();return true}
+  asel.clear();if(!msOn)mb.style.display='none';page=page.prev||null;renderPage();return true}
+ if(msOn){exitMs();return true}
+ if(tabHist.length){goTab(tabHist.pop(),0);return true}
+ if(tab!=0){goTab(0,0);return true}
+ return true}catch(e){return true}};
 fabU();load().then(async()=>{await plLoad();plSync()});
+api('/api/settings').then(s=>{if(s&&!s.error&&!s.setup)setupAsk(0)});
 </script></body></html>
 """
 
