@@ -67,10 +67,9 @@ public class MainActivity extends ComponentActivity {
             setupWebView();
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override public void handleOnBackPressed() {
-                    if (!started) { finish(); return; }
-                    web.evaluateJavascript("(window.androidBack?window.androidBack():false)", v -> {
-                        if (!"true".equals(v)) finish();
-                    });
+                    // The back button never closes the app: it goes back one step or cancels what is open.
+                    if (!started) return;
+                    web.evaluateJavascript("(window.androidBack?window.androidBack():false)", null);
                 }
             });
             if (hasAccess()) startApp();
@@ -116,6 +115,9 @@ public class MainActivity extends ComponentActivity {
     // ------------------------------------------------------------------ Python engine
     private void startApp() {
         started = true;
+        try {   // show that something is happening while the engine starts
+            web.evaluateJavascript("(function(){if(document.getElementById('all'))document.body.innerHTML='<div style=\"padding:48px 24px;font:18px sans-serif;color:#b8c2d6\">Starting Music App...</div>'})()", null);
+        } catch (Throwable ignore) { }
         new Thread(() -> {
             try {
                 if (!Python.isStarted()) Python.start(new AndroidPlatform(getApplicationContext()));
