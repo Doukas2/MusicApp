@@ -25,15 +25,8 @@ button{display:block;width:100%;font:inherit;font-size:17px;border:none;border-r
 <li>You can take the permission away any time in Android Settings.</li>
 </ul>
 <button class="a" id="all">Allow access to all</button>
-<button class="b" id="mod">Allow moderate access</button>
-<div id="m">
-<p><b>Moderate access is not in this first version.</b></p>
-<p>Moderate access would let you pick only some folders or media types. To rename songs and edit their tags, the app would need a different way of saving files, and that has not been built yet.</p>
-<p>For now please use <b>Allow access to all</b>. It is needed for renaming songs, editing tags and keeping playlists.</p>
-</div>
 <p class="n">After you tap "Allow access to all", Android opens a settings screen. Switch on "Allow access to manage all files" for Music App, then press Back to return here.</p>
 </div>
 <script>
 document.getElementById('all').onclick=function(){if(window.Android)Android.allowAll()};
-document.getElementById('mod').onclick=function(){document.getElementById('m').style.display='block';window.scrollTo(0,document.body.scrollHeight)};
 </script></body></html>
