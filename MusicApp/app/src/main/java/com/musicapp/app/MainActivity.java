@@ -152,6 +152,11 @@ public class MainActivity extends ComponentActivity {
         web.addJavascriptInterface(new Js(), "Android");
 
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                if ("/app-icon.png".equals(r.getUrl().getPath()))           // the one app icon image (res/drawable-nodpi/ic_launcher_foreground.png)
+                    return new WebResourceResponse("image/png", null, getResources().openRawResource(R.drawable.ic_launcher_foreground));
+                return null;
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
                 String host = u.getHost();
