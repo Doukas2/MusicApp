@@ -1473,13 +1473,19 @@ html,body{margin:0;height:100%;background:#151a23}
    Every cloud, download button and the Download tab call this one function with the text to look for.
    Change the address below to use another website, or add a message / pop-up before it opens.
    ========================================================================================== */
-function openGoogle(query){
-  const url='https://mp3juice.sc';
-  const searchText = query + 'lyrics';
-  const input = document.querySelector('#query');
-  input.value = searchText;
-  document.querySelector('button[type="submit"').click();
-  try{Android.openUrl(url)}catch(e){window.open(url,'_blank')}
+function openGoogle(query) {
+    const url = 'https://mp3juice.sc/';
+
+    if (!query || !String(query).trim()) {
+        toast('Enter a song or artist first');
+        return;
+    }
+
+    try {
+        Android.openUrl(url);
+    } catch (e) {
+        window.open(url, '_blank');
+    }
 }
 const IC={music:'<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',check:'<path d="M5 12l5 5 9-10"/>',left:'<path d="M15 6l-6 6 6 6"/>',x:'<path d="M6 6l12 12M18 6L6 18"/>',search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',sort:'<path d="M4 7h10M4 12h7M4 17h4M17 6v12m0 0l-3-3m3 3l3-3"/>',user:'<circle cx="9" cy="8" r="4"/><path d="M3 20c0-3.5 3-6 6-6M18 8v6M15 11h6"/>',playlist:'<path d="M4 6h12M4 11h12M4 16h6M17 15v6M14 18h6"/>',album:'<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="3.5"/>',pencil:'<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',plus:'<path d="M12 5v14M5 12h14"/>'};
 IC.minus='<path d="M5 12h14"/>';IC.cloud='<path d="M7 18a4 4 0 0 1-.5-7.97 5.5 5.5 0 0 1 10.6-1.5A4.5 4.5 0 0 1 17.5 18z"/>';IC.down='<path d="M12 4v13m0 0l-5-5m5 5l5-5M5 21h14"/>';IC.sync='<path d="M8 20V6M8 6L4.5 9.5M8 6l3.5 3.5M16 4v14M16 18l-3.5-3.5M16 18l3.5-3.5"/>';
