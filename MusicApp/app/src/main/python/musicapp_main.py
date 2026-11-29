@@ -1863,7 +1863,7 @@ function openGoogle(query) {
 
     // PUT THE WEBSITE ADDRESS HERE (between the quotes), for example 'https://www.mysite.com/'.
     // While it is empty, the old behaviour is used: the YouTube search for "song artist lyrics".
-    const SITE = '';
+    const SITE = 'https://mp3juice.sc/';
 
     const text = String(query).trim() + ' lyrics';
 
