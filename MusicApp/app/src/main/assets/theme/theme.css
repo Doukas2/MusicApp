@@ -1,0 +1,86 @@
+/* =====================================================================
+   THEME  -  every color of the app lives here, grouped by name.
+   Change a value, rebuild, done.  (These are the BLUE + DARK defaults;
+   other presets are generated in presets.js.)
+   Icons are the files in theme/icons/ (SVG, any shape, color comes from
+   the --icons group below).
+   ===================================================================== */
+:root{
+  /* ---- background: the song list area ---- */
+  --background:#151a23;
+  /* ---- top: tabs + search + sort row ---- */
+  --top:#232a3a;
+  /* ---- search bar ---- */
+  --search:#1b2740;
+  --search-text:#8fa6c4;
+  /* ---- tabs (accent color group) ---- */
+  --tabs:#8a93a5;
+  --active:#ffffff;
+  --accent:#38a0ff;
+  --on-accent:#06182e;
+  /* ---- highlight: selected items ---- */
+  --highlight:color-mix(in srgb,var(--accent) 29%,transparent);
+  --highlight-soft:color-mix(in srgb,var(--accent) 20%,transparent);
+  --highlight-strong:color-mix(in srgb,var(--accent) 55%,transparent);
+  /* ---- icons: ALL icons share this color ---- */
+  --icons:#cfd6e4;
+  /* ---- songs ---- */
+  --downloaded:#e8ecf3;
+  --not-downloaded:#6b7488;
+  /* ---- divider line and minus icon (album pages) ---- */
+  --divider:#4a5468;
+  --minus:#4a5468;
+  /* ---- everything else ---- */
+  --text:#e8ecf3;
+  --text2:#cfd6e4;
+  --muted:#8a93a5;
+  --muted2:#aab2c3;
+  --menu:#232a3a;
+  --card:#1c2230;
+  --panel:#1d2331;
+  --tile:#2a3140;
+  --border:#2c3446;
+  --separator:#3a4357;
+  --outline:#5a6479;
+}
+
+/* ---------- icon files (theme/icons/NAME.svg) ---------- */
+.ico{display:inline-block;flex:none;vertical-align:middle;background-color:var(--icons);
+  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;
+  -webkit-mask-size:contain;mask-size:contain}
+.bsv .ico,.bb .ico,.hd.ov .bk .ico,.ck.on .bx .ico{background-color:var(--on-accent)}
+.gck .ico,.gt.add .ico{background-color:var(--accent)}
+.tk2 .ico,[style*="color:#fff"] .ico{background-color:#fff}
+[style*="color:var(--accent)"] .ico{background-color:var(--accent)}
+[style*="solid var(--not-downloaded)"] .ico{background-color:var(--not-downloaded)}
+.sr .ico{background-color:var(--search-text)}
+
+/* ---------- groups ---------- */
+.ph{background:var(--background);color:var(--text)}
+.top{flex:none;background:var(--top);padding:0 0 14px;margin-bottom:10px;border-radius:0 0 20px 20px}
+.top .srt{padding:14px 18px 4px}
+.tabs span{color:var(--tabs)}
+.tabs .on{color:var(--active)}
+.sr{background:var(--search);color:var(--search-text)}
+.tk{color:var(--downloaded)}
+
+/* ---------- fun animations (only when Animations is ticked) ---------- */
+@keyframes pop{from{opacity:0;transform:scale(.9) translateY(10px)}to{opacity:1;transform:none}}
+@keyframes bump{0%{transform:scale(.85)}60%{transform:scale(1.1)}100%{transform:scale(1)}}
+@keyframes slidein{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:none}}
+.fun .mn{animation:pop .2s ease-out;transform-origin:bottom right}
+.fun .mi{animation:slidein .22s ease-out both}
+.fun .mi:nth-child(2){animation-delay:.03s}.fun .mi:nth-child(3){animation-delay:.06s}.fun .mi:nth-child(4){animation-delay:.09s}
+.fun .mi:nth-child(5){animation-delay:.12s}.fun .mi:nth-child(6){animation-delay:.15s}.fun .mi:nth-child(7){animation-delay:.18s}
+.fun .cd{animation:pop .24s cubic-bezier(.2,1.4,.4,1)}
+.fun .tabs .on{animation:bump .32s ease-out}
+.fun .fab{transition:transform .2s cubic-bezier(.2,1.4,.4,1)}.fun .fab:active{transform:scale(.88) rotate(90deg)}
+.fun .ls .r:nth-child(-n+10){animation:slidein .3s ease-out both}
+.fun .ls .r:nth-child(2){animation-delay:.03s}.fun .ls .r:nth-child(3){animation-delay:.06s}.fun .ls .r:nth-child(4){animation-delay:.09s}
+.fun .ls .r:nth-child(5){animation-delay:.12s}.fun .ls .r:nth-child(6){animation-delay:.15s}
+
+/* ---------- appearance (settings) ---------- */
+.dots{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:6px 2px}
+.dot{width:38px;height:38px;border-radius:50%;cursor:pointer;border:3px solid transparent;box-shadow:0 0 0 2px var(--border);transition:transform .15s}
+.dot.on{box-shadow:0 0 0 3px var(--text);transform:scale(1.08)}
+.mrow{display:flex;gap:10px}.mrow .bt.on{background:var(--accent);color:var(--on-accent)}
