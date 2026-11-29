@@ -15,7 +15,7 @@ TOKEN = ""        # secret for this run: only this app's own screen can talk to 
 SERVER = None
 LOG_NAME = "music_app_log.txt"
 _cl = {}
-CFG = {"scan": MUSIC_DIR, "dest": MUSIC_DIR, "types": ["mp3"], "folders": [], "active": [], "lastfm": "", "playlists": "", "setup": 0, "move": 0}
+CFG = {"scan": MUSIC_DIR, "dest": MUSIC_DIR, "types": ["mp3"], "folders": [], "active": [], "lastfm": "", "sp_id": "", "sp_secret": "", "playlists": "", "setup": 0, "move": 0}
 ALL_TYPES = ["mp3", "flac", "m4a", "wav", "mp4", "mkv", "aac", "ogg"]
 KEYS = {"title": "title", "artist": "artist", "album": "album", "genre": "genre", "year": "date", "track": "tracknumber", "albumartist": "albumartist"}
 LOCK = threading.Lock()
@@ -165,12 +165,13 @@ def web_artist(name):
     web_load(); k = wkey(name)
     if not k: return {}
     if k in WEBC["a"]: return WEBC["a"][k]
-    dz = dz_find(name)
+    dz = dz_find(name); dz_titles = []
     if dz:
         greek_name = bool(_GR.search(dz["name"]))
         if greek_name: out = {"name": dz["name"], "gr": "", "titles": []}; WEBC["a"][k] = out; return out
-        top = dz_get("artist/%d/top" % dz["id"], {"limit": 12}) or {}
+        top = dz_get("artist/%d/top" % dz["id"], {"limit": 100}) or {}
         tt = [x.get("title", "") for x in (top.get("data") or [])]
+        dz_titles = tt
         if not (tt and sum(1 for t in tt if _GR.search(t)) * 2 >= len(tt)):      # not a Greek artist: the correct spelling is all we need
             out = {"name": dz["name"], "gr": "", "titles": []}; WEBC["a"][k] = out; return out
     r = _mb("artist/?query=" + urllib.parse.quote('artist:"%s"' % name.replace('"', "")) + "&limit=5")
@@ -185,15 +186,8 @@ def web_artist(name):
             if x.get("locale") == "el" and _GR.search(x.get("name", "")): gr_alias = x["name"]; break
         if not gr_alias and _GR.search(a.get("name", "")): gr_alias = a["name"]
         out = {"name": a.get("name") if not _GR.search(a.get("name", "")) or not gr_alias else gr_alias, "gr": "", "titles": []}
-        if a.get("country") == "GR" and gr_alias:
-            titles = []
-            for off in (0, 100):
-                rr = _mb("recording?artist=%s&limit=100&offset=%d" % (a["id"], off))
-                if not rr: break
-                titles += [x.get("title", "") for x in rr.get("recordings", [])]
-                if len(rr.get("recordings", [])) < 100: break
-            if titles and sum(1 for t in titles if _GR.search(t)) * 2 >= len(titles):   # mostly Greek songs: use the Greek name
-                out["gr"] = gr_alias; out["titles"] = sorted({t for t in titles if _GR.search(t)})[:600]
+        if gr_alias and (dz_titles or a.get("country") == "GR"):
+            out["gr"] = gr_alias; out["titles"] = sorted({t for t in dz_titles if _GR.search(t)})[:600]
         break
     if r is not None and (out or time.time() <= WEB["until"]): WEBC["a"][k] = out
     return out
@@ -263,6 +257,151 @@ def discog_mb(artist, key, cache):
         return out
     finally: WEB["net"] = False
 
+def it_get(path, params, timeout=7):
+    for attempt in range(2):
+        try: return http_json("https://itunes.apple.com/" + path + "?" + urllib.parse.urlencode(params), timeout)
+        except Exception: time.sleep(0.5)
+    return None
+
+def it_find(name):
+    key = wkey(name)
+    for country in ("GR", "US"):
+        d = it_get("search", {"term": name, "entity": "musicArtist", "limit": 8, "country": country})
+        cands = (d or {}).get("results") or []
+        exact = [a for a in cands if wkey(a.get("artistName", "")) == key]
+        if exact: return exact[0]
+        close = [a for a in cands if difflib.SequenceMatcher(None, wkey(a.get("artistName", "")), key).ratio() >= 0.84]
+        if close: return close[0]
+    return None
+
+def discog_it(artist):
+    a = it_find(artist)
+    if not a: return None
+    d = it_get("lookup", {"id": a["artistId"], "entity": "album", "limit": 200, "country": "GR"}) or it_get("lookup", {"id": a["artistId"], "entity": "album", "limit": 200}) or {}
+    raw = [x for x in d.get("results", []) if x.get("collectionType") == "Album" and x.get("collectionId")]
+    albums_r, singles_r = [], []
+    for x in raw:
+        nm = x.get("collectionName", "")
+        (singles_r if re.search(r"-\s*Single$", nm, re.I) else albums_r).append(x)
+    def cover(x): return (x.get("artworkUrl100") or "").replace("100x100bb", "300x300bb")
+    def tracks_of(x):
+        dd = it_get("lookup", {"id": x["collectionId"], "entity": "song", "country": "GR"})
+        if dd is None: return None
+        tr = sorted([t for t in dd.get("results", []) if t.get("wrapperType") == "track"], key=lambda t: (t.get("discNumber", 1), t.get("trackNumber", 0)))
+        return [{"n": i + 1, "title": t.get("trackName", "")} for i, t in enumerate(tr)]
+    with cf.ThreadPoolExecutor(8) as ex: results = list(ex.map(tracks_of, albums_r[:70]))
+    albums = []
+    for x, tr in zip(albums_r[:70], results):
+        if not tr: continue
+        albums.append({"title": re.sub(r"\s*-\s*(EP)$", "", x.get("collectionName", ""), flags=re.I), "year": (x.get("releaseDate") or "")[:4], "date": (x.get("releaseDate") or "")[:10], "cover": cover(x), "tracks": tr})
+    singles = [{"title": re.sub(r"\s*-\s*Single$", "", x.get("collectionName", ""), flags=re.I), "date": (x.get("releaseDate") or "")[:10], "cover": cover(x)} for x in singles_r]
+    if not albums and not singles: return None
+    return {"albums": albums, "singles": singles}
+
+SP = {"tok": "", "exp": 0.0}
+def sp_token():
+    cid = (CFG.get("sp_id") or "").strip(); sec = (CFG.get("sp_secret") or "").strip()
+    if not cid or not sec: return ""
+    if SP["tok"] and time.time() < SP["exp"]: return SP["tok"]
+    try:
+        req = urllib.request.Request("https://accounts.spotify.com/api/token", data=b"grant_type=client_credentials", headers={"Authorization": "Basic " + base64.b64encode((cid + ":" + sec).encode()).decode(), "Content-Type": "application/x-www-form-urlencoded"})
+        with urllib.request.urlopen(req, timeout=8) as r: d = json.loads(r.read().decode("utf-8"))
+        SP["tok"] = d["access_token"]; SP["exp"] = time.time() + int(d.get("expires_in", 3600)) - 60
+        return SP["tok"]
+    except Exception: return ""
+
+def sp_get(path, params=None):
+    tok = sp_token()
+    if not tok: return None
+    url = "https://api.spotify.com/v1/" + path + (("?" + urllib.parse.urlencode(params)) if params else "")
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + tok}), timeout=8) as r: return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 429: time.sleep(min(5.0, float(e.headers.get("Retry-After", "1") or 1) + 0.2)); continue
+            return None
+        except Exception: time.sleep(0.4)
+    return None
+
+def discog_sp(artist):
+    if not sp_token(): return None
+    key = wkey(artist)
+    d = sp_get("search", {"q": artist, "type": "artist", "limit": 8})
+    cands = ((d or {}).get("artists") or {}).get("items") or []
+    exact = [a for a in cands if wkey(a.get("name", "")) == key]
+    close = [a for a in cands if difflib.SequenceMatcher(None, wkey(a.get("name", "")), key).ratio() >= 0.84]
+    pool = exact or close
+    if not pool: return None
+    ar = max(pool, key=lambda a: a.get("popularity", 0))
+    raw, off = [], 0
+    while off < 500:
+        d = sp_get("artists/%s/albums" % ar["id"], {"include_groups": "album,single", "limit": 50, "offset": off})
+        if not d: break
+        raw += d.get("items") or []
+        if not d.get("next"): break
+        off += 50
+    if not raw: return None
+    ids = [x["id"] for x in raw[:200]]
+    def fetch(chunk):
+        dd = sp_get("albums", {"ids": ",".join(chunk)})
+        return (dd or {}).get("albums") or []
+    chunks = [ids[i:i + 20] for i in range(0, len(ids), 20)]
+    with cf.ThreadPoolExecutor(4) as ex: full = [a for part in ex.map(fetch, chunks) for a in part if a]
+    albums, singles = [], []
+    for al in full:
+        tr = [{"n": i + 1, "title": t.get("name", "")} for i, t in enumerate(sorted((al.get("tracks") or {}).get("items") or [], key=lambda t: (t.get("disc_number", 1), t.get("track_number", 0))))]
+        cov = ((al.get("images") or [{}, {}])[1:2] or [{}])[0].get("url", "") if len(al.get("images") or []) > 1 else ((al.get("images") or [{}])[0].get("url", ""))
+        date = al.get("release_date", "")
+        if al.get("album_type") == "album" or len(tr) > 1: albums.append({"title": al.get("name", ""), "year": date[:4], "date": date if len(date) == 10 else (date + "-01-01" if len(date) == 4 else date), "cover": cov, "tracks": tr})
+        else: singles.append({"title": al.get("name", ""), "date": date if len(date) == 10 else (date + "-01-01" if len(date) == 4 else date), "cover": cov})
+    if not albums and not singles: return None
+    return {"albums": albums, "singles": singles}
+
+def merge_discogs(parts):
+    """Combine several sources: every album and single from any of them, each once (deluxe editions stay separate)."""
+    albums, singles = {}, {}
+    for p in parts:
+        for al in (p or {}).get("albums", []):
+            k = wkey(al["title"])
+            if not k: continue
+            if k not in albums: albums[k] = al
+            else:
+                old = albums[k]
+                if len(al["tracks"]) > len(old["tracks"]): al = dict(al, cover=al.get("cover") or old.get("cover")); albums[k] = al
+                elif not old.get("cover") and al.get("cover"): old["cover"] = al["cover"]
+    on_albums = {wkey(_plain_title(t["title"])) for al in albums.values() for t in al["tracks"]}
+    for p in parts:
+        for sg in (p or {}).get("singles", []):
+            k = wkey(_plain_title(sg["title"]))
+            if not k or k in on_albums: continue
+            if k not in singles: singles[k] = sg
+            elif not singles[k].get("cover") and sg.get("cover"): singles[k]["cover"] = sg["cover"]
+            if sg.get("date") and sg["date"] < (singles[k].get("date") or "9999"): singles[k]["date"] = sg["date"]
+    return {"albums": sorted(albums.values(), key=lambda a: a.get("date") or "9999", reverse=True), "singles": sorted(singles.values(), key=lambda a: a.get("date") or "9999", reverse=True)}
+
+def greek_titles(artist):
+    """Greek spellings of an artist's songs (from MusicBrainz) so songs that are in Greeklish can be shown in Greek."""
+    web_load(); c = WEBC.setdefault("gt", {}); k = wkey(artist)
+    if k in c: return c[k]
+    WEB.update(fails=0, net=True, down=False, until=time.time() + 25, last=0.0)
+    titles, r = [], None
+    try:
+        r = _mb("artist/?query=" + urllib.parse.quote('artist:"%s"' % artist.replace('"', "")) + "&limit=5")
+        for a in (r or {}).get("artists", []):
+            if a.get("score", 0) < 90: continue
+            names = [a.get("name", "")] + [x.get("name", "") for x in a.get("aliases", [])]
+            if not any(wkey(n) == k for n in names): continue
+            for off in (0, 100, 200):
+                rr = _mb("recording?artist=%s&limit=100&offset=%d" % (a["id"], off))
+                if not rr: break
+                titles += [x.get("title", "") for x in rr.get("recordings", [])]
+                if len(rr.get("recordings", [])) < 100: break
+            break
+    finally: WEB["net"] = False
+    titles = sorted({t for t in titles if _GR.search(t)})
+    if titles or r is not None: c[k] = titles; web_save()
+    return titles
+
 def _plain_title(t): return re.sub(r"\s+", " ", re.sub(r"\(.*?\)|\[.*?\]", "", str(t))).strip()
 
 def discog_dz(artist):
@@ -286,7 +425,7 @@ def discog_dz(artist):
     def dedupe(L):
         best = {}
         for x in L:
-            k = wkey(_plain_title(x.get("title", "")))
+            k = wkey(x.get("title", ""))
             if not k: continue
             if k not in best or (x.get("release_date") or "9999") < (best[k].get("release_date") or "9999"): best[k] = x
         return sorted(best.values(), key=lambda x: x.get("release_date") or "9999")
@@ -298,7 +437,7 @@ def discog_dz(artist):
         out = []
         for t in d.get("data") or []: out.append({"n": len(out) + 1, "title": t.get("title", "")})
         return out
-    with cf.ThreadPoolExecutor(8) as ex: results = list(ex.map(tracks_of, albums_g))
+    with cf.ThreadPoolExecutor(4) as ex: results = list(ex.map(tracks_of, albums_g))
     albums, complete = [], True
     for x, tr in zip(albums_g, results):
         if tr is None: complete = False; continue
@@ -315,15 +454,29 @@ def discog_dz(artist):
 def discog(artist, cached_only=False):
     """Albums, EPs and singles of an artist with release dates, covers and track lists in the online order.
     Remembered in web_cache.json, so asking again is instant."""
-    web_load(); key = wkey(artist); cache = WEBC.setdefault("d3", {})
+    web_load(); key = wkey(artist); cache = WEBC.setdefault("d5", {})
     if key in cache: return cache[key]
     if cached_only: return {"error": "not remembered yet"}
-    out = None; reached = False
-    try:
-        out = discog_dz(artist)
-    except Exception: log_exc("deezer discography")
-    if out:
-        complete = out.pop("_complete", True)
+    parts = [None, None, None]
+    def run(i, fn):
+        try: parts[i] = fn(artist)
+        except Exception: log_exc("discography source %d" % i)
+    ths = [threading.Thread(target=run, args=(0, discog_dz)), threading.Thread(target=run, args=(1, discog_it)), threading.Thread(target=run, args=(2, discog_sp))]
+    for t in ths: t.start()
+    for t in ths: t.join(60)
+    complete = True
+    if parts[0]: complete = parts[0].pop("_complete", True)
+    if parts[0] or parts[1] or parts[2]:
+        out = merge_discogs(parts)
+        gr = bool(_GR.search(artist)) or any(_GR.search(t["title"]) for al in out["albums"][:3] for t in al["tracks"])
+        if gr:
+            try:
+                gt = {wkey(g): g for g in greek_titles(artist)}
+                def gk(t): return gt.get(wkey(_plain_title(t))) if not _GR.search(t) else None
+                for al in out["albums"]:
+                    for t in al["tracks"]: t["title"] = gk(t["title"]) or t["title"]
+                for sg in out["singles"]: sg["title"] = gk(sg["title"]) or sg["title"]
+            except Exception: log_exc("greek titles")
         if complete: cache[key] = out; web_save()
         return out
     WEB.update(fails=0, net=True, down=False, until=time.time() + 60, last=0.0)
@@ -613,7 +766,50 @@ def quick_rename():
         return {"error": err or "There are no songs to rename in the selected folders.\n" + "\n".join(sources())}
     return {"ok": ok, "failed": failed}
 
+UNDO_J = []        # the last 5 rename actions, newest last
+
 def apply_edits(edits, skips=(), rechecks=(), moves=()):
+    ev, snap = [], {}
+    try:
+        for base in sources():
+            for root, _, files in os.walk(base):
+                for fn in files:
+                    if fn.rsplit(".", 1)[-1].lower() in MIME:
+                        p = os.path.join(root, fn)
+                        try: snap[p] = dict(read_song(p))
+                        except Exception: pass
+    except Exception: log_exc("undo snapshot")
+    o_ren, o_rep = os.rename, os.replace
+    def _ren(a, b, *k, **kw): r = o_ren(a, b, *k, **kw); ev.append((str(a), str(b))); return r
+    def _rep(a, b, *k, **kw): r = o_rep(a, b, *k, **kw); ev.append((str(a), str(b))); return r
+    os.rename, os.replace = _ren, _rep
+    try: res = _apply_edits(edits, skips, rechecks, moves)
+    finally: os.rename, os.replace = o_ren, o_rep
+    if isinstance(res, dict) and "error" not in res and ev:
+        UNDO_J.append({"ev": ev, "snap": snap}); del UNDO_J[:-5]; res["undo"] = len(UNDO_J)
+    return res
+
+def undo_apply():
+    if not UNDO_J: return {"error": "Nothing to undo"}
+    j = UNDO_J.pop(); moved = 0
+    for a, b in reversed(j["ev"]):
+        try:
+            if os.path.exists(b) and not os.path.exists(a): os.rename(b, a); moved += 1
+        except Exception: pass
+    done = 0
+    for p, d in j["snap"].items():
+        if not os.path.exists(p): continue
+        try:
+            cur = read_song(p)
+            if any(str(cur.get(k, "")) != str(d.get(k, "")) for k in ("title", "artist", "album", "genre", "year", "track")):
+                write_tags(p, {k: d.get(k, "") for k in ("title", "artist", "album", "genre", "year", "track")}); done += 1
+            if (cur.get("ma", "") or "") != (d.get("ma", "") or ""): mark(p, d.get("ma", "") or "")
+        except Exception: pass
+    try: _cl.clear()
+    except Exception: pass
+    return {"ok": max(moved, done)}
+
+def _apply_edits(edits, skips=(), rechecks=(), moves=()):
     if not cleaner_ok(): return {"error": "The cleaner is missing from the app file"}
     tmpd = os.path.join(APP_DIR, ".skipped"); held = []
     if skips:  # songs you skipped stay exactly as they are, with no tag, and are offered again next time
@@ -869,6 +1065,67 @@ def recheck():
                     "track": inf["track"], "len": inf["len"], "format": ext[1:].upper(), "size": inf["size"], "src": p, "recheck": True})
     return out
 
+_FEAT = re.compile(r"\s*[\(\[]?\s*\b(?:ft|feat|featuring)\b\.?\s+(.+?)[\)\]]?\s*$", re.I)
+def _split_names(x): return [n.strip() for n in re.split(r",|&|\band\b|\bκαι\b", x) if n.strip()]
+
+_CLM = [None]
+def _cl_mod():
+    if _CLM[0] is None:
+        try: _CLM[0] = _load_cleaner([], None)
+        except Exception: log_exc("cleaner module")
+    return _CLM[0]
+
+def web_resolve(fname):
+    """For a file the cleaner could not place: which part of the name is a real artist? Returns {title, artists, year} or None."""
+    stem = os.path.splitext(fname)[0]
+    s0 = _cl_mod().clean(stem)[0] if _cl_mod() else stem
+    parts = [p.strip() for p in s0.split(" - ") if p.strip()][:4]
+    if len(parts) < 2: return None
+    feats, plain = [], []
+    for p in parts:
+        m = _FEAT.search(p)
+        if m: feats += _split_names(m.group(1)); p = p[:m.start()].strip()
+        plain.append(p)
+    for ai in range(len(plain)):
+        a = plain[ai]
+        dz = dz_find(a)
+        if not dz or wkey(dz["name"]) != wkey(a): continue
+        rest = [plain[j] for j in range(len(plain)) if j != ai]
+        title = rest[0]
+        for cand in rest:                      # the part that really is a song by this artist wins
+            r = dz_get("search/track", {"q": 'artist:"%s" track:"%s"' % (dz["name"], cand.replace('"', "")), "limit": 3}) or {}
+            if any(difflib.SequenceMatcher(None, wkey(t.get("title", "")), wkey(cand)).ratio() >= 0.8 for t in (r.get("data") or [])): title = cand; break
+        artists = [a if _GR.search(a) else dz["name"]] + [f for f in feats if wkey(f) != wkey(a)]
+        year = ""
+        try:
+            q = it_get("search", {"term": "%s %s" % (a, title), "entity": "song", "limit": 6, "country": "GR"}) or {}
+            for t in q.get("results", []):
+                if wkey(t.get("trackName", "")) == wkey(title) and wkey(t.get("artistName", "")).startswith(wkey(a)[:4]): year = (t.get("releaseDate") or "")[:4]; break
+        except Exception: pass
+        return {"title": title, "artists": artists, "year": year}
+    return None
+
+def web_rescue(items, rev, review):
+    todo = [r for r in rev if r.get("path") and ("no artist" in r["why"] or "featured artist" in r["why"])]
+    if not todo: return items, rev, review
+    deadline = time.time() + 30
+    def one(r):
+        if time.time() > deadline: return None
+        try: return web_resolve(r["file"])
+        except Exception: return None
+    with cf.ThreadPoolExecutor(6) as ex: res = list(ex.map(one, todo))
+    for r, w in zip(todo, res):
+        if not w: continue
+        ext = os.path.splitext(r["file"])[1]
+        name = re.sub(r'[\\/:*?"<>|]', "", "%s - %s" % (w["title"], ", ".join(w["artists"]))).strip()
+        it = {"old": r["file"], "new": name + ext, "title": name, "artist": w["artists"][0], "album": "", "genre": "", "year": w["year"], "track": "", "len": "", "format": ext[1:].upper(), "size": "", "src": r["path"], "web": 1}
+        try:
+            inf = read_song(r["path"]); it.update(album=inf["album"], genre=inf["genre"], track=inf["track"], len=inf["len"], size=inf["size"])
+            if not w["year"]: it["year"] = inf["year"]
+        except Exception: pass
+        items.append(it); rev.remove(r); review -= 1
+    return items, rev, review
+
 def plan():
     WEB.update(fails=0, net=bool(CFG.get("web", 1)), down=False, until=time.time() + 40, last=0.0)   # web lookups happen only while the list is being made
     try: return _plan()
@@ -902,6 +1159,9 @@ def _plan():
                 if mm and mm.group(1) == "REVIEW": rev.append({"file": mm.group(2), "path": srcmap.get(mm.group(2), ""), "why": mm.group(3)})
     try: items += recheck()
     except Exception: pass
+    if CFG.get("web", 1) and rev:
+        try: items, rev, review = web_rescue(items, rev, review)
+        except Exception: log_exc("web rescue")
     return {"items": items, "review": review, "rev": rev}
 
 # ---------------------------------------------------------------- playlists
@@ -1450,7 +1710,7 @@ class H(BaseHTTPRequestHandler):
                     for it in body["items"]: write_tags(it["path"], it["tags"])
                     self.send({"ok": 1})
                 elif self.path == "/api/settings":
-                    for k in ("types", "folders", "active", "lastfm"):
+                    for k in ("types", "folders", "active", "lastfm", "sp_id", "sp_secret"):
                         if k in body: CFG[k] = body[k]
                     if CFG["active"]: CFG["scan"] = CFG["active"][0]
                     save_cfg(); _cl.clear(); self.send({"ok": 1})
@@ -1466,6 +1726,7 @@ class H(BaseHTTPRequestHandler):
                 elif self.path == "/api/review_skip": self.send(review_skip(body.get("paths", [])))
                 elif self.path == "/api/review_retry": self.send(review_retry(body.get("paths", [])))
                 elif self.path == "/api/review_done": self.send(review_done())
+                elif self.path == "/api/undo_apply": self.send(undo_apply())
                 elif self.path == "/api/rename_apply": self.send(apply_edits(body.get("edits", []), set(body.get("skips", [])), body.get("rechecks", []), body.get("moves", [])))
                 elif self.path == "/api/cover": set_cover(body["path"], base64.b64decode(body["data"])); self.send({"ok": 1})
                 elif self.path == "/api/setdir":
@@ -1521,8 +1782,8 @@ html,body{margin:0;height:100%;background:#151a23}
 .rb,.xb{position:fixed;left:0;right:0;bottom:0;display:none;gap:12px;padding:12px 16px;background:#151a23;border-top:.5px solid #2c3446;z-index:5;align-items:center}
 .bc,.bsv{flex:1;border-radius:12px;padding:10px 0;font-size:14px}.bc{border:1.5px solid #5a6479}.bsv{background:#38a0ff;color:#06182e;font-weight:500}
 .bt{flex:1;background:#2a3140;border-radius:10px;padding:10px 0;font-size:14px}
-#tts{position:fixed;right:84px;left:auto;bottom:calc(16px + env(safe-area-inset-bottom));min-height:56px;display:flex;flex-direction:column-reverse;justify-content:center;gap:8px;z-index:12;pointer-events:none;align-items:flex-end}
-.tt2{background:#2a3140;padding:10px 18px;border-radius:12px;font-size:14px;white-space:nowrap;max-width:calc(100vw - 110px);overflow:hidden;text-overflow:ellipsis}
+#tts{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom));min-height:56px;display:flex;flex-direction:column-reverse;justify-content:center;gap:8px;z-index:12;pointer-events:none;align-items:center}
+.tt2{background:#2a3140;padding:10px 18px;border-radius:12px;font-size:14px;white-space:nowrap;max-width:calc(100vw - 150px);overflow:hidden;text-overflow:ellipsis}
 .md{position:fixed;inset:0;background:rgba(5,8,14,.65);z-index:9;display:none;align-items:center;justify-content:center}
 .cd{position:relative;width:88%;max-width:420px;max-height:86dvh;overflow-y:auto;background:#1d2331;border-radius:16px;padding:16px}
 .sk{position:absolute;right:16px;bottom:64px;background:#2a3140;border-radius:12px;padding:6px;display:none;z-index:2}
@@ -1698,8 +1959,12 @@ function closeP(){discard();pn.style.display='none';render();if(page)rp()}
 function pick(i){if(open()&&i===cur){closeP();return}if(open())discard();openP(i)}
 async function persist(list){const ch=(list||D).filter(d=>d.p&&d._o&&['t','a','al','g','y','tr'].some(k=>d[k]!==d._o[k]));if(!ch.length)return true;const r=await api('/api/tags_bulk',{items:ch.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return false}undoPush(ch);ch.forEach(d=>d._o=snap(d));return true}
 const UNDO=[];
-function undoPush(ch){UNDO.push(ch.map(d=>({d,p:Object.assign({},d._o)})));if(UNDO.length>25)UNDO.shift()}
-async function undoLast(){const u=UNDO.pop();if(!u){toast('Nothing to undo');return}const L=u.map(x=>{Object.assign(x.d,x.p);return x.d});const r=await api('/api/tags_bulk',{items:L.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}L.forEach(d=>d._o=snap(d));toast('Undone: '+L.length+(L.length==1?' song':' songs'));render();refreshView();if(page)rp()}
+function undoPush(ch){UNDO.push({k:'t',L:ch.map(d=>({p:d.p,v:Object.assign({},d._o)}))});while(UNDO.length>5)UNDO.shift()}
+async function undoLast(){const u=UNDO.pop();if(!u){toast('Nothing to undo');return}
+ if(u.k=='s'){const r=await api('/api/undo_apply',{});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}await load();toast('Undone: renaming');return}
+ const r=await api('/api/tags_bulk',{items:u.L.map(x=>({path:x.p,tags:{title:x.v.t,artist:x.v.a,album:x.v.al,albumartist:x.v.al?x.v.a:'',genre:x.v.g,year:x.v.y,track:x.v.tr}}))});
+ if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}
+ await load();toast('Undone: '+u.L.length+(u.L.length==1?' song':' songs'));if(page)rp()}
 function setArtist(d,name){const p=d.t.lastIndexOf(' - ');if(p>0){const tr=d.t.slice(p+3).split(', ');tr[0]=name;d.t=d.t.slice(0,p)+' - '+tr.join(', ')}else d.t=d.t+' - '+name;d.a=name}
 function apply(src,name){const idx=new Set(src.sel);D.forEach((d,i)=>{if(src.selA.has(d.al))idx.add(i)});const als=new Set();idx.forEach(i=>{const x=(D[i].al||'').trim();if(x&&!/^(singles?|unknown)$/i.test(x))als.add(x)});D.forEach((d,i)=>{if(!d.rn&&als.has((d.al||'').trim()))idx.add(i)});const L=[];idx.forEach(i=>{setArtist(D[i],name);L.push(D[i])});return L}
 const msg=(c,n)=>c+(c==1?' song':' songs')+' moved to '+n;
@@ -1908,10 +2173,17 @@ let DQ='';
 function renderDl(){ls.innerHTML='<div style="padding:16px 14px 0"><div style="display:flex;gap:8px;align-items:center"><input class="in" id="dq" placeholder="Song name and artist" autocomplete="off" value="'+esc(DQ)+'" style="flex:1;margin:0"><button class="bsv" id="dgo" style="flex:none;padding:0 18px;height:44px">Search</button></div><div id="dsg" style="margin-top:14px"></div></div>';dsug()}
 function dsug(){const q=DQ.trim(),el=$('dsg');if(!el)return;if(!q){el.innerHTML='<div style="color:#8a93a5;font-size:13px;line-height:1.45;padding:8px 2px">Type a song to see if you already have it. Greek and English spellings both work.</div>';return}
  const k=skel(q),m=D.filter(d=>!d.rn||true).filter(d=>skel(baseT(d.t)).includes(k)||skel(d.t+' '+(d.a||'')).includes(k)).slice(0,40);
- el.innerHTML='<div style="color:#8a93a5;font-size:12px;margin:0 2px 6px">'+(m.length?m.length+(m.length==1?' song':' songs')+' like this on your phone':'Nothing like this on your phone')+'</div>'+m.map(d=>'<div class="dr">'+tl(0,d.p||d.ap)+'<div style="min-width:0;flex:1"><div class="t">'+esc(baseT(d.t)||d.t)+'</div><div class="s">'+esc(d.a||'')+'</div></div></div>').join('')}
+ el.innerHTML='<div style="color:#8a93a5;font-size:12px;margin:0 2px 6px">'+(m.length?m.length+(m.length==1?' song':' songs')+' like this on your phone':'Nothing like this on your phone')+'</div>'+m.map(d=>'<div class="dr" data-ds="'+D.indexOf(d)+'" style="cursor:pointer">'+tl(0,d.p||d.ap)+'<div style="min-width:0;flex:1"><div class="t">'+esc(baseT(d.t)||d.t)+'</div><div class="s">'+esc(d.a||'')+'</div></div></div>').join('')}
 function dgoGo(){const q=DQ.trim();if(!q){toast('Type a song first');return}openGoogle(q)}
 ls.addEventListener('input',e=>{if(e.target.id=='dq'){DQ=e.target.value;dsug()}});
-ls.addEventListener('click',e=>{if(e.target.closest('#dgo'))dgoGo()});
+let HLI=-1;
+function hlClear(){if(HLI>=0){document.querySelectorAll('.sel[data-i="'+HLI+'"]').forEach(x=>x.classList.remove('sel'));HLI=-1}}
+document.addEventListener('pointerdown',()=>{if(HLI>=0)setTimeout(hlClear,0)},true);
+function dlOpen(i){const d=D[i];if(!d)return;const ar=(d.a||'').trim(),al=(d.al||'').trim();
+ if(!ar||ar==='Unknown'){pick(i);return}
+ goTab(1);go({k:'ar',n:ar});if(al)go({k:'al',n:al});
+ const r=pg.querySelector('[data-i="'+i+'"]');if(r){HLI=i;r.classList.add('sel');r.scrollIntoView({block:'center'})}}
+ls.addEventListener('click',e=>{if(e.target.closest('#dgo')){dgoGo();return}const x=e.target.closest('[data-ds]');if(x)dlOpen(+x.dataset.ds)});
 ls.addEventListener('keydown',e=>{if(e.target.id=='dq'&&e.key=='Enter'){e.preventDefault();dgoGo()}});
 function autoOrManual(){pop('<div style="font-size:18px;font-weight:500">Create new album</div><button class="bsv" id="am1" style="width:100%;margin:14px 0 10px;flex:none">Auto create</button><button class="bc" id="am2" style="width:100%;flex:none">Manual</button><div style="font-size:13px;color:#8a93a5;margin-top:12px;line-height:1.45">Auto create builds the albums from songs you already have, using the album lists found online.</div>',()=>{$('am1').onclick=()=>{md.style.display='none';mergeArtists('auto')};$('am2').onclick=()=>{md.style.display='none';newAlbum()}})}
 function mergeArtists(mode){if((mode=='miss'||mode=='auto')&&page&&page.k=='ar'&&page.n!=='Unknown'){discStart(page.n);return}go({k:'mg',mode:mode||'merge',sel:new Set(page&&page.k=='ar'&&page.n!=='Unknown'?[page.n]:[])})}
@@ -1946,7 +2218,7 @@ if(drs.length&&!(page&&page.chk)){const n=drs.length;pop('<div style="font-size:
 if(drs.length)keepDrafts();
 const R=D.filter(d=>d.rn),skips=[...SK,...R.filter(d=>d.rv&&!d.rc).map(d=>d.of)],K={t:'title',a:'artist',al:'album',g:'genre',y:'year',tr:'track'},tg=d=>{const t={};Object.keys(d.ed||{}).forEach(k=>t[K[k]]=d.ed[k]);return t},edits=R.filter(d=>d.ed&&!d.rv&&!d.rc).map(d=>({new:d.new,src:d.ap,tags:tg(d)})),rechecks=R.filter(d=>d.rc&&!d.rv).map(d=>({path:d.ap,new:d.new,title:d.t,artist:d.a,tags:tg(d)}));
 pop('<div style="font-size:18px;font-weight:500">Renaming songs</div><div style="color:#8a93a5;margin-top:12px;font-size:14px">Moving files…</div>');
-const moves=R.filter(d=>!d.rc&&!d.rv&&d.ap).map(d=>({src:d.ap,new:d.new})),r=await api('/api/rename_apply',{edits,skips,rechecks,moves});dropRn();page=null;renderPage();ps.clear();md.style.display='none';
+const moves=R.filter(d=>!d.rc&&!d.rv&&d.ap).map(d=>({src:d.ap,new:d.new})),r=await api('/api/rename_apply',{edits,skips,rechecks,moves});if(r&&r.undo){UNDO.push({k:'s'});while(UNDO.length>5)UNDO.shift()}dropRn();page=null;renderPage();ps.clear();md.style.display='none';
 if(r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());await load();return}
 setTab(0);m=0;vf=1;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),msgs=[];if(r.ok||!r.updated)msgs.push(sg(r.ok)+' renamed');warmDisc(R.map(d=>d.a));if(r.updated)msgs.push(sg(r.updated)+' updated');if(r.failed>0)msgs.push(sg(r.failed)+' failed');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}await toasts(msgs);await review()};
 $('rc').onclick=()=>{discard();pn.style.display='none';cur=-1;ps.clear();dropRn();page=null;renderPage();render();toast('Rename canceled')};
@@ -2172,10 +2444,10 @@ pg.addEventListener('contextmenu',e=>{if(e.target.closest('.er')&&!e.target.isCo
 /* ---- advanced settings: the folders every stage of the app uses ---- */
 const ADV=[['dest','Music folder (all your songs)'],['playlists','Playlists folder']];
 async function advSet(){const s=await api('/api/settings');if(s&&s.eff)ST=Object.assign(ST,s);
- pop('<div style="font-size:18px;font-weight:500">Advanced settings</div><button class="bt" id="allowall" style="width:100%;flex:none;margin-top:12px">Change file access (Android settings)</button><div class="sh" style="margin-top:14px">Folders the app uses</div>'+ADV.map(x=>'<div class="r" data-adv="'+x[0]+'" style="margin-top:8px;padding:10px 12px;background:#151a23"><div style="min-width:0"><div class="t">'+x[1]+'</div><div class="s" style="word-break:break-all;white-space:normal">'+esc((ST.eff||{})[x[0]]||'')+'</div></div></div>').join('')+'<div class="nt">App folder (the app and its settings live here): '+esc((ST.eff||{}).app||'')+'</div><div class="sh" style="margin-top:18px">File types that count as songs</div><div style="display:flex;flex-wrap:wrap;gap:8px">'+ST.all.map(k=>{const on=ST.types.includes(k);return'<div class="ck'+(on?' on':'')+'" data-ty="'+k+'"><div class="bx">'+(on?'✓':'')+'</div>'+k.toUpperCase()+'</div>'}).join('')+'</div><div class="sh" style="margin-top:18px">Last.fm key (optional)</div><input class="in" id="lfk2" autocomplete="off" placeholder="Helps Find similar songs" value="'+esc(ST.lastfm||'')+'"><div class="nt">A free key gives better similar-song results. <a href="https://www.last.fm/api/account/create" target="_blank" style="color:#38a0ff">Get one at last.fm</a>: sign in, give the app any name, and paste the API key here.</div><div style="display:flex;justify-content:center;margin-top:16px"><button class="bsv" id="advc" style="flex:none;padding:10px 36px">Close</button></div>',()=>{
+ pop('<div style="font-size:18px;font-weight:500">Advanced settings</div><button class="bt" id="allowall" style="width:100%;flex:none;margin-top:12px">Change file access (Android settings)</button><div class="sh" style="margin-top:14px">Folders the app uses</div>'+ADV.map(x=>'<div class="r" data-adv="'+x[0]+'" style="margin-top:8px;padding:10px 12px;background:#151a23"><div style="min-width:0"><div class="t">'+x[1]+'</div><div class="s" style="word-break:break-all;white-space:normal">'+esc((ST.eff||{})[x[0]]||'')+'</div></div></div>').join('')+'<div class="nt">App folder (the app and its settings live here): '+esc((ST.eff||{}).app||'')+'</div><div class="sh" style="margin-top:18px">File types that count as songs</div><div style="display:flex;flex-wrap:wrap;gap:8px">'+ST.all.map(k=>{const on=ST.types.includes(k);return'<div class="ck'+(on?' on':'')+'" data-ty="'+k+'"><div class="bx">'+(on?'✓':'')+'</div>'+k.toUpperCase()+'</div>'}).join('')+'</div><div class="sh" style="margin-top:18px">Last.fm key (optional)</div><input class="in" id="lfk2" autocomplete="off" placeholder="Helps Find similar songs" value="'+esc(ST.lastfm||'')+'"><div class="nt">A free key gives better similar-song results. <a href="https://www.last.fm/api/account/create" target="_blank" style="color:#38a0ff">Get one at last.fm</a>: sign in, give the app any name, and paste the API key here.</div><div class="sh" style="margin-top:18px">Spotify keys (optional)</div><input class="in" id="spi" autocomplete="off" placeholder="Client ID" value="'+esc(ST.sp_id||'')+'"><input class="in" id="sps" autocomplete="off" placeholder="Client secret" style="margin-top:8px" value="'+esc(ST.sp_secret||'')+'"><div class="nt">With these, Missing songs by artist also uses Spotify, which has the most complete list. No login needed. <a href="https://developer.spotify.com/dashboard" target="_blank" style="color:#38a0ff">Open the Spotify developer page</a>, create an app (any name, any redirect address such as https://example.com), then paste its Client ID and Client secret here.</div><div style="display:flex;justify-content:center;margin-top:16px"><button class="bsv" id="advc" style="flex:none;padding:10px 36px">Close</button></div>',()=>{
   $('advc').onclick=()=>{md.style.display='none'};$('allowall').onclick=()=>{try{Android.allowAll()}catch(e){toast('Open Android Settings, Apps, Music App, Permissions')}};cd.querySelectorAll('[data-adv]').forEach(r=>r.onclick=()=>advEdit(r.dataset.adv));
   cd.querySelectorAll('[data-ty]').forEach(c=>c.onclick=()=>{const k=c.dataset.ty;if(ST.types.includes(k)&&ST.types.length==1){toast('Keep at least one file type');return}ST.types=ST.types.includes(k)?ST.types.filter(x=>x!=k):[...ST.types,k];api('/api/settings',{types:ST.types}).then(()=>load());advSet()});
-  $('lfk2').onchange=e=>{ST.lastfm=e.target.value.trim();api('/api/settings',{lastfm:ST.lastfm}).then(()=>toast('Saved'))}})}
+  $('lfk2').onchange=e=>{ST.lastfm=e.target.value.trim();api('/api/settings',{lastfm:ST.lastfm}).then(()=>toast('Saved'))};$('spi').onchange=e=>{ST.sp_id=e.target.value.trim();api('/api/settings',{sp_id:ST.sp_id}).then(()=>toast('Saved'))};$('sps').onchange=e=>{ST.sp_secret=e.target.value.trim();api('/api/settings',{sp_secret:ST.sp_secret}).then(()=>toast('Saved'))}})}
 function advEdit(k){const lab=ADV.find(x=>x[0]==k)[1],cur=(ST.eff||{})[k]||'';
  pop('<div style="font-size:18px;font-weight:500">'+lab+' folder</div><div class="k">Full path. Change the last part to rename the folder.</div><input class="in" id="ap" autocomplete="off" value="'+esc(cur)+'"><div id="aer" style="font-size:13px;color:#ff9a9a;min-height:18px;margin:4px 0 6px"></div><button class="bt" id="ab" style="width:100%;flex:none">Choose another folder</button>'+(k=='dest'?'':'<button class="bt" id="ad" style="width:100%;margin-top:8px;flex:none">Use the default</button>')+'<div style="display:flex;gap:10px;margin-top:14px"><button class="bc" id="ax1">Back</button><button class="bsv" id="ax2">Save</button></div>',()=>{
   $('ax1').onclick=advSet;$('ab').onclick=()=>chooseFolder(k);
