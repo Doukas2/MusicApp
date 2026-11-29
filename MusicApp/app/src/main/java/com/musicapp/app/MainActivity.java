@@ -28,6 +28,10 @@ import java.net.URL;
 
 public class MainActivity extends ComponentActivity {
     private WebView web;
+    private FrameLayout rootView;     // the main layout
+    private FrameLayout siteBox;      // the in-app website window (null when closed)
+    private WebView siteWeb;
+    private String siteScript;        // typing script waiting for the page to load
     private Bridge bridge;
     private boolean started = false;
     private ValueCallback<Uri[]> fileCb;
@@ -60,6 +64,7 @@ public class MainActivity extends ComponentActivity {
             getWindow().setNavigationBarColor(0xFF151A23);
             FrameLayout root = new FrameLayout(this);
             root.setBackgroundColor(0xFF151A23);
+            rootView = root;
             web = new WebView(this);
             web.setBackgroundColor(0xFF151A23);
             root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -68,6 +73,10 @@ public class MainActivity extends ComponentActivity {
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override public void handleOnBackPressed() {
                     // The back button never closes the app: it goes back one step or cancels what is open.
+                    if (siteBox != null) {          // the website window is open: go back inside it, or close it
+                        if (siteWeb != null && siteWeb.canGoBack()) siteWeb.goBack(); else closeSite();
+                        return;
+                    }
                     if (!started) return;
                     web.evaluateJavascript("(window.androidBack?window.androidBack():false)", null);
                 }
@@ -222,6 +231,63 @@ public class MainActivity extends ComponentActivity {
         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
     }
 
+    // ------------------------------------------------------------------ website window (types a search for you)
+    void openSite(final String url, final String script) {
+        closeSite();
+        siteScript = script;
+        FrameLayout box = new FrameLayout(this);
+        box.setBackgroundColor(0xFF151A23);
+        android.widget.LinearLayout col = new android.widget.LinearLayout(this);
+        col.setOrientation(android.widget.LinearLayout.VERTICAL);
+
+        android.widget.Button close = new android.widget.Button(this);
+        close.setText("Close website");
+        close.setOnClickListener(v -> closeSite());
+        col.addView(close, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        WebView w = new WebView(this);
+        WebSettings ws = w.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setLoadWithOverviewMode(true);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+        // NOTE: the Android bridge is NOT given to this window: other websites must not control the app.
+        w.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                String sc = r.getUrl().getScheme();
+                if ("http".equals(sc) || "https".equals(sc)) return false;      // stay inside the window
+                try { startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl())); } catch (Throwable ignore) { }
+                return true;
+            }
+            @Override public void onPageFinished(WebView v, String u) {
+                String sc = siteScript;
+                if (sc != null) {                // run the typing script once, after the first page has loaded
+                    siteScript = null;
+                    v.evaluateJavascript(sc, null);
+                }
+            }
+            @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                if (r.isForMainFrame()) LogFile.append(MainActivity.this, "Website error: " + e.getDescription() + " " + r.getUrl());
+            }
+        });
+        w.setWebChromeClient(new WebChromeClient());
+        col.addView(w, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        box.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootView.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        siteBox = box;
+        siteWeb = w;
+        w.loadUrl(url);
+    }
+
+    void closeSite() {
+        if (siteBox == null) return;
+        try { rootView.removeView(siteBox); } catch (Throwable ignore) { }
+        try { if (siteWeb != null) { siteWeb.stopLoading(); siteWeb.destroy(); } } catch (Throwable ignore) { }
+        siteBox = null; siteWeb = null; siteScript = null;
+    }
+
     private void toast(final String m) { runOnUiThread(() -> Toast.makeText(this, m, Toast.LENGTH_LONG).show()); }
 
     /** What the screens can call, as "Android.something(...)". */
@@ -248,6 +314,20 @@ public class MainActivity extends ComponentActivity {
 
         @JavascriptInterface public void openUrl(final String u) {
             runOnUiThread(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); } catch (Throwable ignore) { } });
+        }
+
+        /** Opens the website inside the app and, when it has loaded, runs the script (types the search and presses Search). */
+        @JavascriptInterface public void openUrlWithScript(final String u, final String script) {
+            runOnUiThread(() -> {
+                try {
+                    String sc = Uri.parse(u).getScheme();
+                    if (!"http".equals(sc) && !"https".equals(sc)) { toast("The website address must start with https://"); return; }
+                    openSite(u, script);
+                } catch (Throwable t) {
+                    LogFile.append(MainActivity.this, "openUrlWithScript: " + LogFile.stack(t));
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); } catch (Throwable ignore) { }
+                }
+            });
         }
 
         @JavascriptInterface public void shareLog() {
