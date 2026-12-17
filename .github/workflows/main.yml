@@ -33,6 +33,13 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Give this build a version number and its repository name
+        run: |
+          echo "APP_VERSION_CODE=$(( $(date +%s) / 60 ))" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
+          # the app learns from this file which repository to ask for updates, so nobody has to type it
+          echo "${{ github.repository }}" > MusicApp/app/src/main/assets/update-repo.txt
+
       - name: Build the APK
         working-directory: MusicApp
         run: gradle --no-daemon assembleDebug --stacktrace
@@ -51,4 +58,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag --repo ${{ github.repository }} || true
-          gh release create latest MusicApp/MusicApp.apk --repo ${{ github.repository }} --target ${{ github.sha }} --title "Latest build" --notes "Built automatically from the newest code."
+          gh release create latest MusicApp/MusicApp.apk --repo ${{ github.repository }} --target ${{ github.sha }} --title "Latest build" --notes "$(printf 'versionCode: %s\nversionName: %s\nBuilt automatically from the newest code.' "$APP_VERSION_CODE" "$APP_VERSION_NAME")"
