@@ -1,0 +1,26 @@
+/* =====================================================================
+   LAYOUT TWEAKS  -  small sizes and positions you may want to change.
+   Change a value, rebuild, done.
+   ===================================================================== */
+:root{
+  /* the BACK BUTTON (inside a folder, playlist, album ...): how far its top edge is from the top of the screen.
+     3dvh = 3% of the screen height. It used to be 12px (about 1.4%). */
+  --back-button-top:3dvh;
+
+  /* the round + button (it becomes a pen inside an album or playlist). The shapes are drawn here,
+     the + and the pen are icon files: icons/fab-add and icons/fab-edit. */
+  --fab-size:52px;
+  --fab-ring-gap:4px;      /* space between the edge and the thin ring */
+  --fab-ring-width:1.2px;
+}
+
+/* ---- back button ---- */
+html .hd.ov{padding-top:var(--back-button-top)}
+html .hd:not(.ov){padding-top:max(16px,var(--back-button-top))}
+/* the content under the back button moves down with it */
+html .pl.ov{padding-top:calc(64px + max(0px,var(--back-button-top) - 12px))!important}
+
+/* ---- round + button ---- */
+html .fab{width:var(--fab-size);height:var(--fab-size);border-radius:50%;background-color:var(--accent);
+  box-shadow:inset 0 0 0 var(--fab-ring-gap) var(--accent),inset 0 0 0 calc(var(--fab-ring-gap) + var(--fab-ring-width)) var(--on-accent)}
+html .fab .ico{position:absolute;inset:0;margin:auto}
