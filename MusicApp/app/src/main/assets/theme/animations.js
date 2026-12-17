@@ -24,6 +24,22 @@ window.ANIM={
     maxDelayMs:420      // the delay never gets longer than this
   },
 
+  /* ---- THE TOP BAR (tabs + search) hiding while you scroll down, coming back when you scroll up ---- */
+  topbar:{
+    hideAfter:24,       // scroll down this many pixels (in one go) and the bar slides away
+    showAfter:12,       // scroll up this many pixels and it slides back (smaller = comes back faster)
+    minScroll:60,       // the bar never hides while you are within the first 60 pixels of the list
+    lockMs:220          // the bar ignores scrolling for this long while it is moving (keeps it from flickering)
+  },
+
+  /* ---- SWITCHING SONGS while the song panel is open (only when Animations is on) ---- */
+  songSwitch:{
+    on:true,            // false = no effect
+    ms:300,             // how long it takes (quick)
+    blur:6,             // how blurry the moving song gets (pixels, 0 = not blurry)
+    travel:1            // how far it moves, as a part of the panel height (1 = a full panel, 0.5 = half)
+  },
+
   /* ---- THE WELCOME POP-UP (the first time the app opens) ---- */
   welcome:{
     alwaysShow:false,   // true = show it every time the app opens (handy while you are tweaking its look)

@@ -71,3 +71,31 @@ body.pg-drag .slide-track{transition:none}
 .fun .bsv,.fun .bc,.fun .bt,.fun .gt,.fun .sw,.fun .ck{transition:transform var(--anim-press) ease-out}
 .fun .bsv:active,.fun .bc:active,.fun .bt:active,.fun .gt:active,.fun .sw:active,.fun .ck:active{transform:scale(.97)}
 .fun .r,.fun .tk,.fun .dr,.fun .er{transition:background-color .18s ease-out}
+
+/* ---------------------------------------------------------------------
+   TOP BAR (tabs + search): slides up as one piece and fades, slides back down.
+   The height is measured by the app (--hw-h), so it starts moving immediately.
+   --------------------------------------------------------------------- */
+:root{--anim-topbar:.24s;--topbar-ease:cubic-bezier(.32,.72,0,1)}
+html .hw{max-height:var(--hw-h,100px);transition:max-height var(--anim-topbar) var(--topbar-ease),opacity calc(var(--anim-topbar) * .8) ease-out;contain:layout paint}
+html .hw>*{transition:transform var(--anim-topbar) var(--topbar-ease)}
+html .hw.h{max-height:0;opacity:0}
+html .hw.h>*{transform:translate3d(0,calc(var(--hw-h,100px) * -1),0)}
+#ls{overflow-anchor:none}
+
+/* ---------------------------------------------------------------------
+   [EXTRA] SONG SWITCH: with a song open, tapping another song makes the old one scroll away and the new
+   one scroll in behind it (fast + blurry). Next song in the list = up, an earlier song = down.
+   The app copies the old panel (.sw-ghost), and sets --sw-ms / --sw-blur / --sw-d (numbers: animations.js > songSwitch).
+   --------------------------------------------------------------------- */
+.sw-ghost{position:fixed;z-index:7;pointer-events:none;overflow:hidden;padding:0 14px 14px;border-left:.5px solid transparent;background:none;box-sizing:border-box}
+.pn.sw-go{overflow:hidden}
+.sw-ghost>*,.pn.sw-go>*{will-change:transform,filter,opacity}
+@keyframes swOutUp{from{transform:none;filter:blur(0);opacity:1}to{transform:translate3d(0,calc(var(--sw-d) * -1),0);filter:blur(var(--sw-blur));opacity:.15}}
+@keyframes swOutDn{from{transform:none;filter:blur(0);opacity:1}to{transform:translate3d(0,var(--sw-d),0);filter:blur(var(--sw-blur));opacity:.15}}
+@keyframes swInUp{from{transform:translate3d(0,var(--sw-d),0);filter:blur(var(--sw-blur));opacity:.15}to{transform:none;filter:blur(0);opacity:1}}
+@keyframes swInDn{from{transform:translate3d(0,calc(var(--sw-d) * -1),0);filter:blur(var(--sw-blur));opacity:.15}to{transform:none;filter:blur(0);opacity:1}}
+.sw-ghost.sw-up>*{animation:swOutUp var(--sw-ms) cubic-bezier(.55,0,.25,1) both}
+.sw-ghost.sw-dn>*{animation:swOutDn var(--sw-ms) cubic-bezier(.55,0,.25,1) both}
+.pn.sw-go.sw-up>*{animation:swInUp var(--sw-ms) cubic-bezier(.2,.75,.25,1) both}
+.pn.sw-go.sw-dn>*{animation:swInDn var(--sw-ms) cubic-bezier(.2,.75,.25,1) both}
