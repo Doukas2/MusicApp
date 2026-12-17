@@ -1750,8 +1750,14 @@ def _upd_args(b):
 def _gh_release(repo, token):
     """The release called "latest": (release, None) or (None, error text)."""
     try:
-        with _gh_open(UPD_API + "/repos/" + repo + "/releases/tags/latest", token, "application/vnd.github+json") as r:
-            return json.loads(r.read().decode("utf-8", "replace")), None
+        try:
+            with _gh_open(UPD_API + "/repos/" + repo + "/releases/tags/latest", token, "application/vnd.github+json") as r:
+                return json.loads(r.read().decode("utf-8", "replace")), None
+        except urllib.error.HTTPError as e0:
+            if token and e0.code == 401:   # an old / wrong token: a PUBLIC repository needs none, so try again without it
+                with _gh_open(UPD_API + "/repos/" + repo + "/releases/tags/latest", "", "application/vnd.github+json") as r:
+                    return json.loads(r.read().decode("utf-8", "replace")), None
+            raise
     except urllib.error.HTTPError as e:
         if e.code == 404: return None, "Nothing found at github.com/" + repo + ("" if token else ". If the repository is private, add an access token in Advanced settings.")
         if e.code in (401, 403):
@@ -2501,7 +2507,26 @@ function bubPos(){if(drag&&hasIx()&&ixOn){bb.textContent=curL;bb.style.display='
 function ixShow(){ixOn=true;clearTimeout(ixT);cancelAnimationFrame(raf);const step=()=>{if(!ixOn)return;ftPos();drawIx();bubPos();raf=requestAnimationFrame(step)};step()}
 function ixKeep(){clearTimeout(ixT);ixT=setTimeout(()=>{if(!drag){ixOn=false;ix.style.display='none';bb.style.display='none'}},700)}
 ls.addEventListener('scroll',()=>{if(ixOn&&!drag)ixKeep();if(!ftPos()||drag)return;const n=Date.now();if(!sT||n-lastS>250)sT=n;lastS=n;if(n-sT>=700)ft.style.opacity=1;hideLater()});
-ls.addEventListener('scroll',()=>{const t=ls.scrollTop,d=t-lastT,hid=hw.classList.contains('h');if(!busy&&Math.abs(d)>6&&((d>0&&t>60&&!hid)||(d<0&&hid))){hw.classList.toggle('h');busy=1;setTimeout(()=>{busy=0;lastT=ls.scrollTop},350)}else if(!busy)lastT=t},{passive:true});
+/* ===== the top bar (tabs + search) slides away while you scroll down and comes back as soon as you scroll up.
+   It measures its real height (no dead time), slides as one piece, and ignores the scroll jolts caused by its own movement.
+   (Speed + look: animations.css > TOP BAR.  Distances: theme/animations.js > topbar.) ===== */
+(function(){
+const TB=(k,d)=>{const a=window.ANIM&&ANIM.topbar;return a&&a[k]!=null?a[k]:d};
+let last=0,acc=0,lock=0;
+const size=()=>{const h=Math.ceil(hw.scrollHeight);if(h>20)hw.style.setProperty('--hw-h',h+'px')};
+size();addEventListener('load',size);addEventListener('resize',size);
+if(window.ResizeObserver){const ro=new ResizeObserver(size);[...hw.children].forEach(c=>ro.observe(c))}
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(size);
+new MutationObserver(()=>{if(!hw.classList.contains('h')){lock=performance.now()+TB('lockMs',220);acc=0}}).observe(hw,{attributes:true,attributeFilter:['class']});
+ls.addEventListener('scroll',()=>{const t=ls.scrollTop,now=performance.now();
+  if(now<lock){last=t;return}
+  const d=t-last;last=t;if(!d)return;
+  if(acc*d<0)acc=0;acc+=d;
+  const hid=hw.classList.contains('h');
+  if(!hid&&acc>TB('hideAfter',24)&&t>TB('minScroll',60)){hw.classList.add('h');lock=now+TB('lockMs',220);acc=0}
+  else if(hid&&(acc<-TB('showAfter',12)||t<=0)){hw.classList.remove('h');lock=now+TB('lockMs',220);acc=0}
+},{passive:true});
+})();
 /* ===== swiping between tabs: the pages follow the finger, the tab names change color/size with them,
    and the refresh bubble only appears for a downward drag. (The numbers are in theme/animations.js.) ===== */
 (function(){
@@ -2592,6 +2617,34 @@ ls.addEventListener('touchend',async e=>{const s=st;st=null;if(!s||pbusy)return;
   else{ptr.style.display='none';ptr.style.transform='translateY(-50px)'}});
 ls.addEventListener('touchcancel',()=>{const s=st;if(s&&s.drag){abort()}else{st=null;ptr.style.display='none';ptr.style.transform='translateY(-50px)'}},{passive:true});
 ls.addEventListener('click',e=>{if(Date.now()<clickBlock){e.stopPropagation();e.preventDefault()}},true);
+})();
+/* ===== switching from one open song to another: the old song scrolls away and the new one scrolls in behind it
+   (blurred, very quick). Next song in the list = goes up, earlier song = goes down. Only when Animations is on.
+   (Numbers: theme/animations.js > songSwitch.  Look: animations.css > SONG SWITCH.) ===== */
+(function(){
+const SW=(k,d)=>{const a=window.ANIM&&ANIM.songSwitch;return a&&a[k]!=null?a[k]:d};
+const fxOn=()=>{try{return THEME.anim()}catch(e){return true}};
+let gh=null,tm=0;
+function clean(){clearTimeout(tm);if(gh){gh.remove();gh=null}pn.classList.remove('sw-go','sw-up','sw-dn')}
+const rowOf=i=>{const q='.r[data-i="'+i+'"],.tk[data-i="'+i+'"]';return(page&&pg.querySelector(q))||ls.querySelector(q)};
+const openP0=openP;
+openP=function(i){
+  const from=cur;
+  if(!(SW('on',true)&&open()&&from>=0&&from!==i&&fxOn())){clean();return openP0(i)}
+  clean();
+  const r=pn.getBoundingClientRect(),a=rowOf(from),b=rowOf(i);
+  const down=a&&b?!!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING):i>from;
+  const ms=SW('ms',300),d=Math.round(r.height*SW('travel',1)),dir=down?'sw-up':'sw-dn';
+  const root=document.documentElement.style;
+  root.setProperty('--sw-ms',ms+'ms');root.setProperty('--sw-blur',SW('blur',6)+'px');root.setProperty('--sw-d',d+'px');
+  gh=pn.cloneNode(true);gh.removeAttribute('id');gh.removeAttribute('style');gh.querySelectorAll('[id]').forEach(e=>e.removeAttribute('id'));
+  gh.className='sw-ghost '+dir;
+  gh.style.cssText='left:'+r.left+'px;top:'+r.top+'px;width:'+r.width+'px;height:'+r.height+'px';
+  pn.parentNode.insertBefore(gh,pn.nextSibling);gh.scrollTop=pn.scrollTop;
+  pn.classList.add('sw-go',dir);
+  const res=openP0(i);
+  tm=setTimeout(clean,ms+80);
+  return res};
 })();
 ft.onpointerdown=e=>{drag=true;ft.setPointerCapture(e.pointerId);y0=e.clientY;s0=SC().scrollTop;ft.style.opacity=1;clearTimeout(hT);if(hasIx())ixShow();e.preventDefault()};
 ft.onpointermove=e=>{if(!drag)return;const h=SC().clientHeight,sh=SC().scrollHeight,th=ft.offsetHeight;SC().scrollTop=s0+(e.clientY-y0)*(sh-h)/(h-th);ftPos()};
