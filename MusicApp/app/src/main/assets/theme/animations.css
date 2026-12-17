@@ -1,0 +1,73 @@
+/* =====================================================================
+   ANIMATIONS  -  every animation of the app, in one place.
+
+   Two groups:
+   [ALWAYS ON]  stay even when Settings > Appearance > Animations is switched off,
+                because they are part of how the app feels (swiping between tabs).
+   [EXTRA]      only when Animations is on. They are all written as ".fun .something"
+                ("fun" is the switch). Delete a line = that animation is gone.
+
+   Speeds are the variables below. The numbers for the tab swiping are in animations.js.
+   ===================================================================== */
+:root{
+  --anim-row:.32s;        /* a song sliding in                                  */
+  --anim-dialog:.26s;     /* dialogs popping up                                  */
+  --anim-menu:.2s;        /* the + menu popping up                               */
+  --anim-panel:.26s;      /* the song panel sliding in from the right            */
+  --anim-page:.26s;       /* artist / album pages opening                        */
+  --anim-bar:.22s;        /* the Cancel / Save bars rising from the bottom       */
+  --anim-toast:1.8s;      /* small messages: appear, stay, fade. (The app removes them after 1.8 s.) */
+  --anim-press:.14s;      /* buttons shrinking a little when pressed             */
+}
+
+@keyframes pop{from{opacity:0;transform:scale(.9) translateY(10px)}to{opacity:1;transform:none}}
+@keyframes slidein{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:none}}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+@keyframes panelin{from{opacity:0;transform:translateX(36px)}to{opacity:1;transform:none}}
+@keyframes pagein{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+@keyframes barin{from{opacity:0;transform:translateY(100%)}to{opacity:1;transform:none}}
+@keyframes toastlife{0%{opacity:0;transform:translateY(14px) scale(.96)}10%{opacity:1;transform:none}86%{opacity:1;transform:none}100%{opacity:0;transform:translateY(-6px)}}
+
+/* ---------------------------------------------------------------------
+   [ALWAYS ON]  swiping between tabs: the pages follow the finger (the code is in the app,
+   the numbers are in animations.js). The list only moves sideways with a finger; up/down scrolls as usual.
+   --------------------------------------------------------------------- */
+.ls{touch-action:pan-y}
+.pager-ghost{position:absolute;z-index:1;pointer-events:none;transform-origin:50% 40%;will-change:transform,opacity}
+#ls{transform-origin:50% 40%}
+body.pg-drag .slide-track{transition:none}
+
+/* ---------------------------------------------------------------------
+   [EXTRA]  songs sliding in from the left after you switch tab.
+   Every song takes part (not only the first ones); the app starts each one when it comes into view
+   during the first seconds (animations.js > rows), so fast scrolling shows them sliding in too.
+   --------------------------------------------------------------------- */
+.fun #ls.enter>.r:not(.in):not(.seen),.fun #ls.enter>.ab2:not(.in):not(.seen){opacity:0}
+.fun #ls.enter>.r.in,.fun #ls.enter>.ab2.in{animation:slidein var(--anim-row) ease-out both;animation-delay:var(--d,0ms)}
+
+/* ---------------------------------------------------------------------
+   [EXTRA]  the + menu, dialogs, small messages, panels, bars
+   --------------------------------------------------------------------- */
+.fun .mn{animation:pop var(--anim-menu) ease-out;transform-origin:bottom right}
+.fun .mi{animation:slidein calc(var(--anim-menu) + .02s) ease-out both}
+.fun .mi:nth-child(2){animation-delay:.03s}.fun .mi:nth-child(3){animation-delay:.06s}.fun .mi:nth-child(4){animation-delay:.09s}
+.fun .mi:nth-child(5){animation-delay:.12s}.fun .mi:nth-child(6){animation-delay:.15s}.fun .mi:nth-child(7){animation-delay:.18s}
+.fun .mi:nth-child(8){animation-delay:.21s}.fun .mi:nth-child(9){animation-delay:.24s}.fun .mi:nth-child(n+10){animation-delay:.27s}
+
+.fun .md{animation:fadein .2s ease-out}
+.fun .cd{animation:pop var(--anim-dialog) cubic-bezier(.2,1.4,.4,1)}
+.fun .sk{animation:pop .16s ease-out;transform-origin:bottom right}
+
+.fun .tt2{animation:toastlife var(--anim-toast) ease both}
+
+.fun .pn{animation:panelin var(--anim-panel) ease-out}
+.fun .pg{animation:pagein var(--anim-page) ease-out}
+.fun .rb,.fun .xb,.fun .bar{animation:barin var(--anim-bar) ease-out}
+
+/* the round + button: turns into an x while pressed */
+.fun .fab{transition:transform .45s ease-in-out}.fun .fab:active{transform:scale(.94) rotate(45deg)}
+
+/* buttons and cards shrink a little when pressed, selected rows fade their tint in */
+.fun .bsv,.fun .bc,.fun .bt,.fun .gt,.fun .sw,.fun .ck{transition:transform var(--anim-press) ease-out}
+.fun .bsv:active,.fun .bc:active,.fun .bt:active,.fun .gt:active,.fun .sw:active,.fun .ck:active{transform:scale(.97)}
+.fun .r,.fun .tk,.fun .dr,.fun .er{transition:background-color .18s ease-out}

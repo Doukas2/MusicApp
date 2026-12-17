@@ -1,0 +1,120 @@
+/* =====================================================================
+   POP-UPS  -  everything that "pops up" is styled here, in one place.
+   Every color below is built from the theme colors (theme.css / presets.js),
+   so the pop-ups change color together with the theme: red theme = reddish
+   pop-ups, green theme = greenish pop-ups, light theme = light pop-ups.
+
+   HOW TO TWEAK: change a value in the :root block, rebuild, done.
+   - To make a pop-up a fixed color (not following the theme), put a color
+     there instead, e.g.  --dialog-bg:#202030;
+   - The "9%" / "35%" numbers are how much of the theme's accent color is
+     mixed in.  0% = plain panel color, higher = more tinted.
+   - Animations of the pop-ups are in animations.css.
+   ===================================================================== */
+:root{
+  /* ---------- 1. DIALOGS: folder pop-ups, settings pop-ups, Create new album / artist / playlist,
+                     Quick rename, Save to artist?, Songs to review ... (everything centred on the screen) ---------- */
+  --dialog-bg:color-mix(in srgb,var(--accent) 9%,var(--panel));
+  --dialog-text:var(--text);
+  --dialog-title-color:var(--dialog-text);
+  --dialog-title-size:18px;
+  --dialog-border-color:color-mix(in srgb,var(--accent) 35%,transparent);
+  --dialog-border-width:1px;
+  --dialog-radius:18px;
+  --dialog-padding:18px;
+  --dialog-width:88%;
+  --dialog-max-width:420px;
+  --dialog-shadow:0 14px 44px color-mix(in srgb,var(--accent) 22%,rgba(0,0,0,.5));
+  /* the dimmed screen behind a dialog (tinted by the theme; light themes get a dark tint too) */
+  --dialog-backdrop:color-mix(in srgb,color-mix(in srgb,var(--accent) 14%,#000) 72%,transparent);
+  --dialog-blur:0px;
+  /* text boxes and small buttons inside dialogs */
+  --dialog-input-bg:color-mix(in srgb,var(--accent) 6%,var(--background));
+  --dialog-input-border:color-mix(in srgb,var(--accent) 28%,var(--border));
+  --dialog-input-radius:10px;
+  --dialog-button-radius:12px;
+
+  /* ---------- 2. THE + MENU ("Actions": Quick rename, Add new artist, Create new album ...) ---------- */
+  --menu-bg:color-mix(in srgb,var(--accent) 9%,var(--menu));
+  --menu-text:var(--text);
+  --menu-border-color:color-mix(in srgb,var(--accent) 32%,transparent);
+  --menu-border-width:1px;
+  --menu-radius:16px;
+  --menu-padding:6px;
+  --menu-item-padding:10px 14px;
+  --menu-shadow:0 10px 30px color-mix(in srgb,var(--accent) 18%,rgba(0,0,0,.45));
+
+  /* ---------- 3. SMALL MESSAGES ("Saved", "Songs updated", "Canceled" ...) ---------- */
+  --toast-bg:color-mix(in srgb,var(--accent) 22%,var(--tile));
+  --toast-text:var(--text);
+  --toast-border-color:color-mix(in srgb,var(--accent) 40%,transparent);
+  --toast-border-width:1px;
+  --toast-radius:14px;
+  --toast-padding:10px 18px;
+  --toast-font-size:14px;
+  --toast-shadow:0 6px 20px rgba(0,0,0,.28);
+
+  /* ---------- 4. THE REFRESH BUBBLE (pull the list down) ---------- */
+  --refresh-bg:color-mix(in srgb,var(--accent) 14%,var(--tile));
+  --refresh-border-color:color-mix(in srgb,var(--accent) 40%,transparent);
+  --refresh-size:40px;
+  --refresh-shadow:0 4px 14px rgba(0,0,0,.3);
+
+  /* ---------- 5. WELCOME POP-UP (the first time the app opens) and WELCOME SCREEN (asks for file access) ---------- */
+  --welcome-backdrop:color-mix(in srgb,color-mix(in srgb,var(--accent) 14%,#000) 60%,transparent);
+  --welcome-bg:color-mix(in srgb,var(--accent) 12%,var(--card));
+  --welcome-text:var(--text);
+  --welcome-sub-text:var(--muted2);
+  --welcome-border-color:color-mix(in srgb,var(--accent) 35%,transparent);
+  --welcome-radius:26px;
+  --welcome-padding:36px 22px;
+  --welcome-shadow:0 10px 40px rgba(0,0,0,.5);
+  --welcome-title-size:24px;
+  --welcome-font:var(--font-accent);
+}
+
+/* =====================================================================
+   The rules that use the values above.  (Normally no need to change these.)
+   ===================================================================== */
+
+/* ---- dialogs ---- */
+html .md{background:var(--dialog-backdrop);-webkit-backdrop-filter:blur(var(--dialog-blur));backdrop-filter:blur(var(--dialog-blur))}
+html .cd{background-color:var(--dialog-bg);color:var(--dialog-text);width:var(--dialog-width);max-width:var(--dialog-max-width);
+  padding:var(--dialog-padding);border-radius:var(--dialog-radius);
+  border:var(--dialog-border-width) solid var(--dialog-border-color);box-shadow:var(--dialog-shadow)}
+html .cd [style*="font-size:18px"]{font-size:var(--dialog-title-size)!important;color:var(--dialog-title-color)}
+html .cd .in{background:var(--dialog-input-bg);border:1px solid var(--dialog-input-border);border-radius:var(--dialog-input-radius)}
+html .cd .bsv,html .cd .bc,html .cd .bt{border-radius:var(--dialog-button-radius)}
+html .cd .bt{background-color:color-mix(in srgb,var(--accent) 12%,var(--tile))}
+html .sk{background-color:var(--menu-bg);border:var(--menu-border-width) solid var(--menu-border-color);border-radius:var(--menu-radius);box-shadow:var(--menu-shadow)}
+
+/* ---- the + menu ---- */
+html .mn{background-color:var(--menu-bg);color:var(--menu-text);padding:var(--menu-padding);border-radius:var(--menu-radius);
+  border:var(--menu-border-width) solid var(--menu-border-color);box-shadow:var(--menu-shadow)}
+html .mi{padding:var(--menu-item-padding)}
+
+/* ---- small messages ---- */
+html .tt2{background-color:var(--toast-bg);color:var(--toast-text);padding:var(--toast-padding);border-radius:var(--toast-radius);
+  font-size:var(--toast-font-size);border:var(--toast-border-width) solid var(--toast-border-color);box-shadow:var(--toast-shadow)}
+
+/* ---- refresh bubble ---- */
+html #ptr{background-color:var(--refresh-bg);border:1px solid var(--refresh-border-color);box-shadow:var(--refresh-shadow);
+  width:var(--refresh-size);height:var(--refresh-size);margin-left:calc(var(--refresh-size) / -2)}
+
+/* ---- welcome pop-up (inside the app) ---- */
+.wl-ov{font-family:var(--welcome-font);position:fixed;left:0;top:0;right:0;bottom:0;z-index:60;display:flex;align-items:center;justify-content:center;
+  background:var(--welcome-backdrop);transition:background .45s}
+.wl-card{width:min(80%,320px);background:var(--welcome-bg);color:var(--welcome-text);border-radius:var(--welcome-radius);
+  padding:var(--welcome-padding);text-align:center;border:1px solid var(--welcome-border-color);box-shadow:var(--welcome-shadow);
+  transform:scale(.88);opacity:0;transition:transform .45s ease-out,opacity .45s ease-out}
+.wl-icon{width:92px;height:92px;border-radius:22px;margin:0 auto 18px;background:var(--background) url(/app-icon.png) center/250% no-repeat}
+.wl-title{font-size:var(--welcome-title-size);font-weight:500}
+.wl-sub{font-size:15px;color:var(--welcome-sub-text);margin-top:8px}
+
+/* ---- welcome screen (welcome.html: the screen that asks for file access) ---- */
+.wc-page{background:var(--background);color:var(--text)}
+.wc-card{background:var(--welcome-bg);border:1px solid var(--welcome-border-color);border-radius:var(--welcome-radius);
+  box-shadow:var(--welcome-shadow);padding:26px 20px 22px}
+.wc-card p,.wc-card ul{color:var(--welcome-sub-text)}
+.wc-btn{background:var(--accent);color:var(--on-accent)}
+.wc-note{color:var(--muted)}

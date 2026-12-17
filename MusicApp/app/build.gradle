@@ -1,0 +1,65 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+// Every build made by the GitHub workflow gets a HIGHER version number (it sets these two values), so Android
+// accepts a new build as an update of the installed app, and the app can tell that a newer build exists.
+def appVersionCode = (System.getenv("APP_VERSION_CODE") ?: "1").toInteger()
+def appVersionName = System.getenv("APP_VERSION_NAME") ?: "1.0"
+
+android {
+    namespace 'com.musicapp.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.musicapp.app"
+        minSdk 24
+        targetSdk 34
+        versionCode appVersionCode
+        versionName appVersionName
+
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+        python {
+            version "3.13"
+            buildPython "python3.13"
+            pip {
+                install "mutagen"
+            }
+        }
+    }
+
+    // A fixed signing key, so a new build can be installed over the old one without uninstalling.
+    signingConfigs {
+        debug {
+            storeFile file("musicapp.keystore")
+            storePassword "musicapp"
+            keyAlias "musicapp"
+            keyPassword "musicapp"
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    // The icon files (MusicApp/app/icons/) and the font files (MusicApp/app/fonts/) sit next to this file. This line packs both folders into the app.
+    sourceSets {
+        main {
+            assets.srcDirs = ['src/main/assets', 'icons', 'fonts']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+    implementation 'androidx.activity:activity:1.9.3'
+}

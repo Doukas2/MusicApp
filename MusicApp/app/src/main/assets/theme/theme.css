@@ -1,0 +1,101 @@
+/* =====================================================================
+   THEME  -  every color of the app lives here, grouped by name.
+   Change a value, rebuild, done.  (These are the BLUE + DARK defaults;
+   other presets are generated in presets.js.)
+   Icons are the files in MusicApp/app/icons/ (SVG or PNG with a transparent
+   background; the color comes from the --icons group below).
+   ===================================================================== */
+:root{
+  /* ---- background: the song list area ---- */
+  --background:#151a23;
+  /* ---- top: tabs + search + sort row ---- */
+  --top:#232a3a;
+  /* ---- search bar ---- */
+  --search:#1b2740;
+  --search-text:#8fa6c4;
+  /* ---- tabs (accent color group) ---- */
+  --tabs:#8a93a5;
+  --active:#ffffff;
+  --accent:#38a0ff;
+  --on-accent:#06182e;
+  /* ---- highlight: selected items ---- */
+  --highlight:color-mix(in srgb,var(--selected,var(--accent)) 29%,transparent);
+  --highlight-soft:color-mix(in srgb,var(--selected,var(--accent)) 20%,transparent);
+  --highlight-strong:color-mix(in srgb,var(--selected,var(--accent)) 55%,transparent);
+  /* ---- icons: ALL icons share this color ---- */
+  --icons:#cfd6e4;
+  /* ---- songs ---- */
+  --downloaded:#e8ecf3;
+  --not-downloaded:#6b7488;
+  /* ---- divider line and minus icon (album pages) ---- */
+  --divider:#4a5468;
+  --minus:#4a5468;
+  /* ---- everything else ---- */
+  --text:#e8ecf3;
+  --text2:#cfd6e4;
+  --muted:#8a93a5;
+  --muted2:#aab2c3;
+  --menu:#232a3a;
+  --card:#1c2230;
+  --panel:#1d2331;
+  --tile:#2a3140;
+  --border:#2c3446;
+  --separator:#3a4357;
+  --outline:#5a6479;
+}
+
+/* ---------- icon files (app/icons/NAME.svg or NAME.png) ---------- */
+.ico{display:inline-block;flex:none;vertical-align:middle;background-color:var(--icons);
+  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;
+  -webkit-mask-size:contain;mask-size:contain}
+.bsv .ico,.bb .ico,.hd.ov .bk .ico,.ck.on .bx .ico{background-color:var(--on-accent)}
+.gck .ico,.gt.add .ico{background-color:var(--accent)}
+.tk2 .ico,[style*="color:#fff"] .ico{background-color:#fff}
+[style*="color:var(--accent)"] .ico{background-color:var(--accent)}
+[style*="solid var(--not-downloaded)"] .ico{background-color:var(--not-downloaded)}
+.sr .ico{background-color:var(--search-text)}
+.mn .ico,.ix .ico{background-color:var(--menu-icons,var(--icons))}
+
+/* ---------- groups ---------- */
+.ph{background:var(--background);color:var(--text)}
+/* top bar: --top-size is a % of the app height (set in Settings > Appearance; 0 = compact) */
+.top{flex:none;background:var(--top);display:flex;flex-direction:column;justify-content:space-evenly;min-height:calc(var(--top-size,20) * 1%);padding:10px 0 14px;margin-bottom:10px;border-radius:0 0 20px 20px;transition:min-height .25s}
+.top:has(.hw.h){min-height:0}
+.top .hw{max-height:100dvh;display:flex;flex-direction:column;justify-content:space-evenly;flex-grow:2}
+.top .srt{padding:14px 18px 4px;flex:1 0 auto;align-items:center}
+/* small window (split screen): back to the compact, no-extra-padding look */
+html[data-compact] .top{min-height:0;padding:0 0 6px;margin-bottom:4px}
+html[data-compact] .top .srt{padding:8px 18px;flex:none}
+.row2{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--card);border-radius:14px;margin-top:16px}
+.row2 .bt{flex:none;width:44px;padding:8px 0;font-size:18px}
+.tabs span{color:var(--tabs)}
+.tabs .on{color:var(--active)}
+.sr{background:var(--search);color:var(--search-text)}
+.tk{color:var(--downloaded)}
+
+/* ---------- animations: see animations.css (and animations.js for the swipe numbers) ---------- */
+
+/* ---------- appearance (settings) ---------- */
+.dots{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:6px 2px}
+.dot{width:38px;height:38px;border-radius:50%;cursor:pointer;border:3px solid transparent;box-shadow:0 0 0 2px var(--border);transition:transform .15s}
+.dot.on{box-shadow:0 0 0 3px var(--text);transform:scale(1.08)}
+.mrow{display:flex;gap:10px}.mrow .bt.on{background:var(--accent);color:var(--on-accent)}
+
+/* ---------- images on color groups (set in the preview, saved to presets.js) ---------- */
+html .ph{background-image:var(--background-img,none);background-size:var(--background-fit,cover);background-position:var(--background-pos,50% 50%);background-repeat:no-repeat}
+html .top{background-image:var(--top-img,none);background-size:var(--top-fit,cover);background-position:var(--top-pos,50% 50%);background-repeat:no-repeat}
+html .sr{background-image:var(--search-img,none);background-size:var(--search-fit,cover);background-position:var(--search-pos,50% 50%);background-repeat:no-repeat}
+html .mn,html .ix{background-image:var(--menu-img,none);background-size:var(--menu-fit,cover);background-position:var(--menu-pos,50% 50%);background-repeat:no-repeat}
+html .cd,html .pn,html .bar{background-image:var(--panel-img,none);background-size:var(--panel-fit,cover);background-position:var(--panel-pos,50% 50%);background-repeat:no-repeat}
+html .sw,html .gt,html .ck,html .srt button{background-image:var(--card-img,none);background-size:var(--card-fit,cover);background-position:var(--card-pos,50% 50%);background-repeat:no-repeat}
+html .art,html .bt,html .tt2{background-image:var(--tile-img,none);background-size:var(--tile-fit,cover);background-position:var(--tile-pos,50% 50%);background-repeat:no-repeat}
+
+/* ---------- slide animation: copies of the image side by side, moving with the tabs ---------- */
+.slide-track{position:absolute;top:0;bottom:0;left:0;width:700%;display:flex;z-index:0;pointer-events:none;transition:transform .38s cubic-bezier(.2,.8,.2,1);transform:translateX(calc(var(--tab-i,0) * -100% / 7))}
+.slide-track .sl{flex:0 0 calc(100% / 7);background-repeat:no-repeat}
+.top .sl{background-image:var(--top-img);background-size:var(--top-fit,cover);background-position:var(--top-pos,50% 50%)}
+.sr .sl{background-image:var(--search-img);background-size:var(--search-fit,cover);background-position:var(--search-pos,50% 50%)}
+html[data-slide-top] .top{position:relative;overflow:hidden;background-image:none}
+html[data-slide-top] .top>:not(.slide-track){position:relative;z-index:1}
+html[data-slide-search] .sr{position:relative;overflow:hidden;background-image:none}
+html[data-slide-search] .sr>:not(.slide-track){position:relative;z-index:1}
