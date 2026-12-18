@@ -151,7 +151,35 @@ public class MainActivity extends ComponentActivity {
         }, "start-python").start();
     }
 
+    /** Own folder browser: Android's system picker refuses Download and other top folders, but this app has all-files access. */
+    private void browseFolder(final String id, final File dir) {
+        final File[] kids = dir.listFiles(f -> f.isDirectory() && !f.getName().startsWith("."));
+        final java.util.List<File> list = new java.util.ArrayList<>();
+        if (kids != null) { java.util.Arrays.sort(kids, (a, b) -> a.getName().compareToIgnoreCase(b.getName())); list.addAll(java.util.Arrays.asList(kids)); }
+        final File root = Environment.getExternalStorageDirectory();
+        final boolean top = dir.equals(root);
+        final java.util.List<String> names = new java.util.ArrayList<>();
+        if (!top) names.add("\u2190  Back (up one folder)");
+        for (File f : list) names.add("\uD83D\uDCC1  " + f.getName());
+        String title = dir.getAbsolutePath().replace(root.getAbsolutePath(), "Internal storage");
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(names.toArray(new String[0]), (d, which) -> {
+                if (!top && which == 0) browseFolder(id, dir.getParentFile());
+                else browseFolder(id, list.get(which - (top ? 0 : 1)));
+            })
+            .setPositiveButton("Use this folder", (d, w) -> {
+                String rel = dir.getAbsolutePath().substring(root.getAbsolutePath().length());
+                if (rel.startsWith("/")) rel = rel.substring(1);
+                bridge.results.put(id, "content://folder/tree/" + Uri.encode("primary:" + rel));
+            })
+            .setNegativeButton("Cancel", (d, w) -> bridge.results.put(id, ""))
+            .setOnCancelListener(d -> bridge.results.put(id, ""));
+        b.show();
+    }
+
     void launchFolderPicker(String id) {
+        if (hasAccess()) { browseFolder(id, Environment.getExternalStorageDirectory()); return; }
         pendingFolderId = id;
         try { treeLauncher.launch(null); }
         catch (Throwable t) {
