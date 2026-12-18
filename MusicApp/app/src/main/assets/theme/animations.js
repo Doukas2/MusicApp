@@ -24,12 +24,12 @@ window.ANIM={
     maxDelayMs:420      // the delay never gets longer than this
   },
 
-  /* ---- THE TOP BAR (tabs + search) hiding while you scroll down, coming back when you scroll up ---- */
+  /* ---- THE TOP BAR (tabs + search): it follows your finger while you scroll ---- */
   topbar:{
-    hideAfter:24,       // scroll down this many pixels (in one go) and the bar slides away
-    showAfter:12,       // scroll up this many pixels and it slides back (smaller = comes back faster)
-    minScroll:60,       // the bar never hides while you are within the first 60 pixels of the list
-    lockMs:220          // the bar ignores scrolling for this long while it is moving (keeps it from flickering)
+    follow:1,           // 1 = the bar moves exactly as fast as the list (2 = twice as fast, 0.5 = half as fast)
+    showIfVisible:0.5,  // let go with at least this much of the bar visible and it opens fully; with less it hides
+    settleMs:110,       // how long after you stop scrolling before it finishes opening / hiding
+    snapMs:220          // how long that last slide takes
   },
 
   /* ---- SWITCHING SONGS while the song panel is open (only when Animations is on) ---- */

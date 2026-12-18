@@ -73,14 +73,15 @@ body.pg-drag .slide-track{transition:none}
 .fun .r,.fun .tk,.fun .dr,.fun .er{transition:background-color .18s ease-out}
 
 /* ---------------------------------------------------------------------
-   TOP BAR (tabs + search): slides up as one piece and fades, slides back down.
-   The height is measured by the app (--hw-h), so it starts moving immediately.
+   TOP BAR (tabs + search): follows your finger while you scroll (the app moves it, no animation), and only
+   when you let go half-way does it slide the rest of the way ("snap" below). Numbers: animations.js > topbar.
    --------------------------------------------------------------------- */
-:root{--anim-topbar:.24s;--topbar-ease:cubic-bezier(.32,.72,0,1)}
-html .hw{max-height:var(--hw-h,100px);transition:max-height var(--anim-topbar) var(--topbar-ease),opacity calc(var(--anim-topbar) * .8) ease-out;contain:layout paint}
-html .hw>*{transition:transform var(--anim-topbar) var(--topbar-ease)}
-html .hw.h{max-height:0;opacity:0}
-html .hw.h>*{transform:translate3d(0,calc(var(--hw-h,100px) * -1),0)}
+html .top,html .hw,html .hw>*{transition:none}
+html .top,html .top .hw{justify-content:flex-start}   /* the tab titles always stay at the same height */
+html .hw{will-change:max-height,opacity}html .hw>*{will-change:transform}
+html .top.snap{transition:min-height var(--hw-snap,.22s) cubic-bezier(.25,.8,.25,1)}
+html .top.snap .hw{transition:max-height var(--hw-snap,.22s) cubic-bezier(.25,.8,.25,1),opacity var(--hw-snap,.22s) ease-out}
+html .top.snap .hw>*{transition:transform var(--hw-snap,.22s) cubic-bezier(.25,.8,.25,1)}
 #ls{overflow-anchor:none}
 
 /* ---------------------------------------------------------------------

@@ -13,8 +13,7 @@ window.FONTS={
     {id:'quick',   label:'Quick Options Font', fallback:'accent', where:'The + menu (Quick rename, Update albums ...)'}
   ],
   /* the ones the user switched off in the app (to compare with the fallback) */
-  off:function(){try{return JSON.parse(localStorage.getItem('fontsoff')||'[]')}catch(e){return[]}},
-  set:function(id,on){var o=FONTS.off().filter(function(x){return x!==id});if(!on)o.push(id);try{localStorage.setItem('fontsoff',JSON.stringify(o))}catch(e){}FONTS.apply()},
+  off:function(){return[]},   /* fonts can not be switched off in the app any more */
   apply:function(){var r=document.documentElement.style,o=FONTS.off();
     FONTS.cats.forEach(function(c){if(o.indexOf(c.id)>=0)r.setProperty('--font-'+c.id,'var(--font-'+c.fallback+')');else r.removeProperty('--font-'+c.id)})}
 };

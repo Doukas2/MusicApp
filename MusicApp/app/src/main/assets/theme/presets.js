@@ -23,7 +23,7 @@ T.color=T.pid;
 T.preset=function(){return findP(T.pid())};
 T.mode=function(){return ls('tmode','dark')};
 T.anim=function(){return ls('tanim','1')=='1'};
-T.top=function(){var n=parseInt(ls('ttop',''),10);if(isNaN(n))n=D().topSize==null?20:D().topSize;return Math.max(0,Math.min(100,n))};
+T.top=function(){return D().topSize==null?20:D().topSize};   /* fixed: the bar size is not a setting any more */
 T.split=function(){return T.forceSplit||(T.auto&&window.screen&&screen.height>0&&window.innerHeight/screen.height<0.7)};
 T.vars=function(id,mode){var p=findP(id)||D().presets[0],c=Object.assign({},(p[mode]||p.dark).c),L=D().links||{};
   for(var i=0;i<5;i++)for(var b in L)if(c[L[b]]!=null)c[b]=c[L[b]];return c};
@@ -51,18 +51,17 @@ T.apply=function(){
 T.click=function(k,v){
   if(k=='mode')sv('tmode',T.mode()=='dark'?'light':'dark');
   else if(k=='col')sv('tcol',v);
-  else if(k=='top')sv('ttop',Math.max(0,Math.min(100,T.top()+(v=='+'?5:-5))));
   else if(k=='anim')sv('tanim',T.anim()?'0':'1');
   T.apply()};
 T.html=function(){
   var c=T.pid(),chk=function(on){return '<span class="dot'+(on?' on':'')+'" style="width:22px;height:22px;box-shadow:none;border:2px solid var(--accent);background:'+(on?'var(--accent)':'transparent')+'"></span>'};
-  return '<div class="sh">Appearance</div>'+
-    '<div class="sw" data-th="mode"><span style="flex:1">Light theme</span>'+chk(T.mode()=='light')+'</div>'+
+  return '<div class="sh" style="margin-top:6px">Appearance</div>'+
+    '<div class="sw" data-th="anim"><span style="flex:1">Animations</span>'+chk(T.anim())+'</div>'+
+    '<div class="nt">Turns off the extra animations (songs sliding in, pop-ups, menus). Switching tabs stays smooth either way.</div>'+
+    '<div class="sw" data-th="mode" style="margin-top:16px"><span style="flex:1">Light theme</span>'+chk(T.mode()=='light')+'</div>'+
     '<div style="height:16px"></div><div class="dots">'+
     D().presets.map(function(p){return '<div class="dot'+(c==p.id?' on':'')+'" data-th="col" data-v="'+p.id+'" style="background:'+p.dot+'"></div>'}).join('')+
-    '</div><div class="row2"><span style="flex:1">Top bar size</span><button class="bt" data-th="top" data-v="-">&minus;</button><span style="min-width:48px;text-align:center">'+T.top()+'%</span><button class="bt" data-th="top" data-v="+">+</button></div>'+
-    '<div class="sw" data-th="anim" style="margin-top:16px"><span style="flex:1">Animations</span>'+chk(T.anim())+'</div>'+
-    '<div class="nt">Turns off the extra animations (songs sliding in, pop-ups, menus). Switching tabs stays smooth either way.</div>';
+    '</div>';
 };
 window.THEME=T;T.apply();
 window.addEventListener('resize',function(){T.layout()});
