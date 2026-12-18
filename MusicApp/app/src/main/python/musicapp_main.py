@@ -1686,13 +1686,40 @@ def read_asset(rel):
     return _asset_bytes(rel)
 
 ICON_TYPES = (("svg", "image/svg+xml"), ("png", "image/png"), ("webp", "image/webp"))
+_ICON_INDEX = None
+
+def _norm_icon(n):
+    """Capitals, - _ and spaces do not matter: Add_to_artist = add-to-artist = AddToArtist."""
+    return re.sub(r"[^a-z0-9]", "", str(n).lower())
+
+# when the file for the first name is not in the icons folder, the app uses the older icon named here
+ICON_FALLBACK = {"addtoartist": "add-playlist", "albumview1": "view-list-as-albums", "addalbum": "view-list-as-albums",
+                 "createplaylist": "plus", "importplaylist": "folder", "exportplaylist": "folder", "mergeartists": "add-artist",
+                 "missingartist": "search", "updatealbums": "download"}
+
+def _icon_index():
+    """Every icon file in MusicApp/app/icons, found by its simplified name (read once)."""
+    global _ICON_INDEX
+    if _ICON_INDEX is None:
+        idx = {}
+        for f in _asset_list(""):
+            base, _, ext = f.rpartition(".")
+            if base and ext.lower() in ("svg", "png", "webp"): idx.setdefault(_norm_icon(base), []).append(f)
+        _ICON_INDEX = idx
+    return _ICON_INDEX
 
 def read_icon(name):
-    """An icon from MusicApp/app/icons (packed into the APK): NAME.svg, or else NAME.png, or else NAME.webp."""
+    """An icon from MusicApp/app/icons (packed into the APK). The name is matched loosely (capitals, - and _ do not matter).
+    If several files match (rename.svg and Rename.svg): the one with a capital letter wins (your own icons), then .svg before .png before .webp."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name or ""): return None, None
-    for ext, mime in ICON_TYPES:
-        data = _asset_bytes(name + "." + ext)
-        if data is not None: return data, mime
+    idx = _icon_index()
+    for n in (name, ICON_FALLBACK.get(_norm_icon(name))):
+        files = idx.get(_norm_icon(n)) if n else None
+        if not files: continue
+        rank = {e: k for k, (e, _) in enumerate(ICON_TYPES)}
+        best = sorted(files, key=lambda f: (not any(c.isupper() for c in f), rank.get(f.rsplit(".", 1)[-1].lower(), 9), f))[0]
+        data = _asset_bytes(best)
+        if data is not None: return data, dict(ICON_TYPES)[best.rsplit(".", 1)[-1].lower()]
     return None, None
 
 # ---------------------------------------------------------------- app updates (from the GitHub repository)
@@ -2133,7 +2160,8 @@ const api=(u,b)=>fetch(u,b?{method:'POST',body:JSON.stringify(b)}:{}).then(r=>r.
 $('srI').innerHTML=ic('search',18);$('sbI').innerHTML=ic('sort',16);$('fup').innerHTML=ic('go-back',26);
 const NM=["Date added","A–Z, then Α–Ω","Α–Ω, then A–Z"],F=[["Artist","a"],["Album","al"],["Album artist","aa"],["Genre","g"],["Length","len"],["Year","y"],["Track","tr"]],RO={len:1,f:1,p:1,sz:1,aa:1};
 const FM={MP3:'audio/mpeg',M4A:'audio/mp4',FLAC:'audio/flac',WAV:'audio/wav',OGG:'audio/ogg',AAC:'audio/aac',MP4:'video/mp4',MKV:'video/x-matroska'};
-const OPT=[["Quick rename","rename"],["Add new artist","add-artist"],["Add songs to artist","add-playlist"],["Add entire albums to artist","view-list-as-albums"],["Create new album","view-list-as-albums"],["Edit album","rename"],["Add songs to this artist","add-playlist"],["Export song names","music"],["Create new playlist","plus"],["Edit playlist","rename"],["Import playlist","folder"],["Export playlist","folder"],["Merge artists","add-artist"],["Missing songs by artist","search"],["Update albums","download"],["Undo","undo"]];
+/* the second word of each line is the icon file (in MusicApp/app/icons) that menu item uses; capitals, - and _ do not matter */
+const OPT=[["Quick rename","Rename"],["Add new artist","add-artist"],["Add songs to artist","Add_to_artist"],["Add entire albums to artist","Album_View_1"],["Create new album","Add_album"],["Edit album","Rename"],["Add songs to this artist","Add_to_artist"],["Export song names","music"],["Create new playlist","Create_Playlist"],["Edit playlist","Rename"],["Import playlist","Import_Playlist"],["Export playlist","Export_Playlist"],["Merge artists","Merge_Artists"],["Missing songs by artist","Missing_Artist"],["Update albums","Update_Albums"],["Undo","undo"]];
 const SHOW=[[0,2,1,4,8,13,15],[1,2,12,13,15],[4,14,15],[1],[6,12,13],[2,4,8],[8,10,11,15]];
 let D=[],ST={types:[],all:[],scan:'',dest:'',folders:[],active:[]},m=0,tab=0,cur=-1,pend={},page=null,q='',msOn=false,msel=new Set(),ps=new Set(),kid=0,vf=0,SK=[],artV=Date.now();
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),get=(i,f)=>(i===cur&&f in pend)?pend[f]:D[i][f];
