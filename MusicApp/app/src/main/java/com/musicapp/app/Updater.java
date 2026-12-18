@@ -26,6 +26,21 @@ final class Updater {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("token", t == null ? "" : t.trim()).apply();
     }
 
+    /** True when Android already lets this app install apps (always true before Android 8). */
+    static boolean canInstall(Context c) {
+        return Build.VERSION.SDK_INT < 26 || c.getPackageManager().canRequestPackageInstalls();
+    }
+
+    /** Opens Android's "install unknown apps" screen for this app (nothing happens if it is already allowed). */
+    static void askInstallPermission(Context c) {
+        try {
+            if (canInstall(c)) return;
+            Intent s = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()));
+            s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(s);
+        } catch (Throwable ignore) { }
+    }
+
     /**
      * Starts installing the APK the app downloaded into its own cache folder.
      * Returns "ok", "permission" (Android first has to be told that this app may install apps) or "error: ...".

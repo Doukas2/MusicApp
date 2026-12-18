@@ -91,6 +91,14 @@ public class MainActivity extends ComponentActivity {
     @Override protected void onResume() {
         super.onResume();
         try { if (web != null && !started && hasAccess()) startApp(); } catch (Throwable t) { LogFile.append(this, "onResume: " + LogFile.stack(t)); }
+        // First time the app is open (file access is done): ask once, right away, for the permission that lets it install its own updates.
+        try {
+            android.content.SharedPreferences sp = getSharedPreferences("retag_update", MODE_PRIVATE);
+            if (started && !sp.getBoolean("askedInstall", false)) {
+                sp.edit().putBoolean("askedInstall", true).apply();
+                Updater.askInstallPermission(this);
+            }
+        } catch (Throwable t) { LogFile.append(this, "install permission: " + LogFile.stack(t)); }
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
@@ -296,6 +304,7 @@ public class MainActivity extends ComponentActivity {
 
         /** Updates: installs the downloaded APK ("ok", "permission" or "error: ..."); the GitHub token stays inside the app. */
         @JavascriptInterface public String installApk(final String path) { return Updater.install(MainActivity.this, path); }
+        @JavascriptInterface public boolean canInstallApps() { return Updater.canInstall(MainActivity.this); }
         @JavascriptInterface public String getUpdateToken() { return Updater.getToken(MainActivity.this); }
         @JavascriptInterface public void setUpdateToken(final String t) { Updater.setToken(MainActivity.this, t); }
 
