@@ -106,7 +106,10 @@ window.UPDATER=(function(){
   function after(path,soft){
     var res='';try{res=String(Android.installApk(path))}catch(e){res='error: '+e}
     if(res==='ok'){waitPath='';
-      view(title('Almost done')+text('Android will now ask you to confirm the update. If you closed that question, tap Install.')+one('Install'),function(){g('u2').onclick=function(){after(path,soft)}},false)}
+      /* nothing to press: Android installs it (on newer phones without any question once Re-tag has installed an update itself).
+         Only if nothing happens for a while - for example you closed Android's question - does a button appear. */
+      view(title('Installing the update')+text('One moment. Re-tag will restart by itself.')+'<div id="updre" style="display:flex;justify-content:center;margin-top:18px"></div>',function(){
+        setTimeout(function(){var h=g('updre');if(h&&g('updmd')&&g('updmd').style.display==='flex'&&/Installing/.test(g('updcd').textContent)){h.innerHTML='<button class="bsv" id="u2" style="min-width:160px">Install</button>';g('u2').onclick=function(){after(path,soft)}}},20000)},false)}
     else if(res==='permission'){waitPath=path;
       view(title('One thing first')+text('Android needs your OK once: in the screen that just opened, allow Re-tag to install apps, then press Back. The update continues by itself.')+one('Open that screen again'),function(){g('u2').onclick=function(){after(path,soft)}},false)}
     else{waitPath='';fail(res.replace(/^error:\s*/,''),soft)}}
