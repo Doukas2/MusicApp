@@ -88,8 +88,26 @@ public class MainActivity extends ComponentActivity {
         }
     }
 
+    /** true while the app is on screen (no "finished" notification is needed then) */
+    static volatile boolean visible = false;
+
+    /** Android 13+: asks once for permission to show the "finished" notification. */
+    void askNotifyOnce() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 33) return;
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            android.content.SharedPreferences sp = getSharedPreferences("retag_update", MODE_PRIVATE);
+            if (sp.getBoolean("askedNotify", false)) return;
+            sp.edit().putBoolean("askedNotify", true).apply();
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 77);
+        } catch (Throwable t) { LogFile.append(this, "askNotify: " + LogFile.stack(t)); }
+    }
+
+    @Override protected void onPause() { visible = false; super.onPause(); }
+
     @Override protected void onResume() {
         super.onResume();
+        visible = true;
         try { if (web != null && !started && hasAccess()) startApp(); } catch (Throwable t) { LogFile.append(this, "onResume: " + LogFile.stack(t)); }
         // First time the app is open (file access is done): ask once, right away, for the permission that lets it install its own updates.
         try {
