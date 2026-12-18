@@ -2399,7 +2399,7 @@ const DG={};
 async function discGet(n,online){const k=skel(n);if(DG[k])return DG[k];const r=await api(online?'/api/discog':'/api/discog_cached',{artist:n});if(r&&r.albums)DG[k]=r;return r}
 let warming=false;
 async function warmDisc(names){if(warming)return;warming=true;try{for(const n of [...new Set((names||[]).filter(Boolean))]){if(DG[skel(n)])continue;const c=await api('/api/discog_cached',{artist:n});if(c&&c.albums){DG[skel(n)]=c;continue}const r=await api('/api/discog',{artist:n});if(r&&r.albums)DG[skel(n)]=r}}catch(e){}warming=false;refreshView()}
-md.addEventListener('click',e=>{if(e.target!==md)return;if(srchOn){srchOn=false;srchTok++;md.style.display='none';toast('Canceled')}else if(tab==3&&!page)md.style.display='none'});
+md.addEventListener('click',e=>{if(e.target!==md)return;if(window.__qk&&window.__qk.on){window.__qk.cancel();return}if(srchOn){srchOn=false;srchTok++;md.style.display='none';toast('Canceled')}else if(tab==3&&!page)md.style.display='none'});
 async function discStart(n){const tok=++srchTok;srch('Looking for albums by '+esc(n));let r=await api('/api/discog',{artist:n});if(r.error&&tok===srchTok)r=await api('/api/discog',{artist:n});if(tok!==srchTok)return;md.style.display='none';if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}DG[skel(n)]=r;go({k:'ms',artist:n,data:r,m:0,sel:new Set(),selA:new Set(),selMode:false})}
 
 /* ===== the albums of an artist: what you have (white), what is missing (grey) ===== */
@@ -2496,9 +2496,16 @@ function smoothBar(){const t0=performance.now();let v=0,fin=0,stop=0,res=null,la
  return{stop:()=>{stop=1},finish:()=>new Promise(r=>{if(done){r();return}res=r;fin=1})}}
 async function quick(){SK=[];ps.clear();let p=0;pop('<div style="font-size:18px;font-weight:500">Renaming songs</div><div style="margin-top:22px;font-size:13px;color:var(--muted);text-align:right" id="pc">0%</div><div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px"><div id="pb" style="height:8px;width:0;background:var(--accent);border-radius:4px;will-change:width"></div></div><div style="color:var(--muted);margin-top:12px;font-size:13px">Checking your songs…</div>');
 const SB=smoothBar();
-const r=await api('/api/rename_plan',{});if(r.error)SB.stop();
+/* tapping outside the box cancels; leaving the app for a while and coming back asks again (the first answer may never arrive) */
+const Q=window.__qk={on:true,hid:0,cancelled:false,cancel(){if(!Q.on)return;Q.on=false;Q.cancelled=true;SB.stop();document.removeEventListener('visibilitychange',Q.vis);md.style.display='none';toast('Rename canceled')},
+  vis(){if(document.visibilityState==='hidden'){Q.hid=Q.hid||Date.now()}else{const away=Q.hid?Date.now()-Q.hid:0;Q.hid=0;if(Q.on&&away>4000&&Q.again)Q.again()}}};
+document.addEventListener('visibilitychange',Q.vis);
+const r=await new Promise(res=>{api('/api/rename_plan',{}).then(res);Q.again=()=>{Q.again=null;api('/api/rename_plan',{}).then(res)}});
+document.removeEventListener('visibilitychange',Q.vis);
+if(Q.cancelled)return;Q.on=false;
+if(r.error)SB.stop();
 if(r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}
-await SB.finish();await new Promise(s=>setTimeout(s,250));
+await SB.finish();await new Promise(s=>setTimeout(s,250));if(Q.cancelled)return;
 D=D.filter(d=>!d.rn);D=r.items.map(it=>({t:it.title,a:it.artist,al:it.album||'',g:it.genre||'',y:it.year||'',tr:it.track||'',len:it.len||'',f:FM[it.format]||it.format,sz:it.size||'',p:'',ap:it.src||'',old:stem(it.old),of:it.old,new:it.new,rc:it.recheck?1:0,rn:1})).concat(D);
 md.style.display='none';pend={};sync();pn.style.display='none';cur=-1;page=null;go({k:'rn',rev:r.rev||[],rt:0});render()}
 $('pkc').onclick=()=>{ps.clear();renderPage()};
