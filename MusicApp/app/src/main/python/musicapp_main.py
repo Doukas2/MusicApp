@@ -1126,13 +1126,85 @@ def web_rescue(items, rev, review):
         items.append(it); rev.remove(r); review -= 1
     return items, rev, review
 
-def plan():
-    WEB.update(fails=0, net=bool(CFG.get("web", 1)), down=False, until=time.time() + 40, last=0.0)   # web lookups happen only while the list is being made
-    try: return _plan()
+# ---- long jobs: keep the app running in the background and tell you when it is done (only if you are not in the app)
+JOBN = [0]; JOB_LOCK = threading.Lock()
+
+def job_begin(label):
+    with JOB_LOCK: JOBN[0] += 1
+    try:
+        if BRIDGE is not None: BRIDGE.jobStart(label)
+    except Exception: log_exc("job start")
+
+def job_end(title="", text=""):
+    with JOB_LOCK:
+        JOBN[0] = max(0, JOBN[0] - 1); last = JOBN[0] == 0
+    try:
+        if BRIDGE is not None and last: BRIDGE.jobEnd(title or "", text or "")
+    except Exception: log_exc("job end")
+
+def plan(web=False):
+    """Step 1: everything the app can understand by itself (no internet), so the list is there at once."""
+    WEB.update(fails=0, net=bool(web and CFG.get("web", 1)), down=False, until=time.time() + 40, last=0.0)
+    try: return _plan(web)
     finally:
         WEB["net"] = False; web_save()
 
-def _plan():
+WJ = {"id": 0, "running": False, "done": 0, "total": 0, "found": [], "cancel": False}
+
+def web_todo(rev): return [r for r in rev if r.get("path") and ("no artist" in r["why"] or "featured artist" in r["why"])]
+
+def web_job_start(rev):
+    """Step 2: the songs it could not place are searched for online in the background; each find is reported as it happens."""
+    todo = web_todo(rev)
+    if not todo or not CFG.get("web", 1): return {"total": 0, "id": WJ["id"]}
+    WJ["cancel"] = True; time.sleep(0.05)
+    WJ.update(id=WJ["id"] + 1, running=True, done=0, total=len(todo), found=[], cancel=False)
+    threading.Thread(target=_web_job, args=(WJ["id"], todo), daemon=True, name="web-job").start()
+    return {"total": len(todo), "id": WJ["id"]}
+
+def _web_item(r, w):
+    ext = os.path.splitext(r["file"])[1]
+    name = re.sub(r'[\\/:*?"<>|]', "", "%s - %s" % (w["title"], ", ".join(w["artists"]))).strip()
+    it = {"old": r["file"], "new": name + ext, "title": name, "artist": w["artists"][0], "album": "", "genre": "", "year": w["year"], "track": "", "len": "", "format": ext[1:].upper(), "size": "", "src": r["path"], "web": 1}
+    try:
+        inf = read_song(r["path"]); it.update(album=inf["album"], genre=inf["genre"], track=inf["track"], len=inf["len"], size=inf["size"])
+        if not w["year"]: it["year"] = inf["year"]
+    except Exception: pass
+    return it
+
+def _web_job(jid, todo):
+    job_begin("Searching online for song names")
+    found = 0
+    try:
+        WEB.update(fails=0, net=True, down=False, until=time.time() + min(900, 30 + 12 * len(todo)), last=0.0)   # a hard time limit: it can never loop forever
+        def one(r):
+            if WJ["cancel"] or WJ["id"] != jid or time.time() > WEB["until"]: return r, None
+            try: return r, web_resolve(r["file"])
+            except Exception: return r, None
+        with cf.ThreadPoolExecutor(4) as ex:
+            for f in cf.as_completed([ex.submit(one, r) for r in todo]):
+                r, w = f.result()
+                if WJ["id"] != jid: continue
+                WJ["done"] += 1
+                if w:
+                    try: WJ["found"].append(_web_item(r, w)); found += 1
+                    except Exception: log_exc("web item")
+    except Exception: log_exc("web job")
+    finally:
+        WEB["net"] = False
+        try: web_save()
+        except Exception: pass
+        if WJ["id"] == jid: WJ["running"] = False
+        cancelled = WJ["cancel"] or WJ["id"] != jid
+        job_end("" if cancelled else "Online search finished", "%d of %d songs found online. Tap to look at them." % (found, len(todo)))
+
+def web_job_status(since):
+    return {"id": WJ["id"], "running": WJ["running"], "done": WJ["done"], "total": WJ["total"], "found": WJ["found"][since:], "n": len(WJ["found"])}
+
+def web_job_cancel():
+    WJ["cancel"] = True; return {"ok": 1}
+
+def _plan(web=False):
     if not cleaner_ok(): return {"error": "The cleaner is missing from the app file"}
     items, review, rev = [], 0, []
     for sd in sources():
@@ -1159,10 +1231,10 @@ def _plan():
                 if mm and mm.group(1) == "REVIEW": rev.append({"file": mm.group(2), "path": srcmap.get(mm.group(2), ""), "why": mm.group(3)})
     try: items += recheck()
     except Exception: pass
-    if CFG.get("web", 1) and rev:
+    if web and CFG.get("web", 1) and rev:
         try: items, rev, review = web_rescue(items, rev, review)
         except Exception: log_exc("web rescue")
-    return {"items": items, "review": review, "rev": rev}
+    return {"items": items, "review": review, "rev": rev, "todo": len(web_todo(rev)) if CFG.get("web", 1) else 0}
 
 # ---------------------------------------------------------------- playlists
 PL_FILE = APP_DIR + "/playlists.json"
@@ -1774,7 +1846,7 @@ def _gh_open(url, token, accept, timeout=10):
 def _upd_args(b):
     repo = str(b.get("repo") or _default_repo()).strip().strip("/")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo): return None, None, {"error": "The repository must look like owner/name"}
-    return repo, str(b.get("token") or "").strip(), None
+    return repo, "", None
 
 def _gh_release(repo, token):
     """The release called "latest": (release, None) or (None, error text)."""
@@ -1788,7 +1860,7 @@ def _gh_release(repo, token):
                     return json.loads(r.read().decode("utf-8", "replace")), None
             raise
     except urllib.error.HTTPError as e:
-        if e.code == 404: return None, "Nothing found at github.com/" + repo + ("" if token else ". If the repository is private, add an access token in Advanced settings.")
+        if e.code == 404: return None, "Nothing found at github.com/" + repo + ""
         if e.code in (401, 403):
             if e.headers.get("X-RateLimit-Remaining") == "0": return None, "GitHub is limiting requests right now. Try again in a while."
             return None, "GitHub did not accept the access token (error " + str(e.code) + ")."
@@ -1967,14 +2039,23 @@ class H(BaseHTTPRequestHandler):
                     self.send({"path": p} if p else {"error": "No folder chosen"})
                 elif self.path == "/api/setup": self.send(finish_setup(body.get("move"), body.get("path", ""), body.get("name", "")))
                 elif self.path == "/api/mark": mark(body["path"], body.get("state", "1")); _cl.clear(); self.send({"ok": 1})
-                elif self.path == "/api/rename_plan": self.send(plan())
+                elif self.path == "/api/rename_plan": self.send(plan(bool(body.get("web", False))))
+                elif self.path == "/api/rename_web": self.send(web_job_start(body.get("rev", [])))
+                elif self.path == "/api/rename_web_status": self.send(web_job_status(int(body.get("since", 0))))
+                elif self.path == "/api/rename_web_cancel": self.send(web_job_cancel())
                 elif self.path == "/api/review_list": self.send(review_list())
                 elif self.path == "/api/review_answer": self.send(review_answer(body["file"], body["ans"], body.get("dir", "now"), body.get("text", ""), body.get("path", "")))
                 elif self.path == "/api/review_skip": self.send(review_skip(body.get("paths", [])))
                 elif self.path == "/api/review_retry": self.send(review_retry(body.get("paths", [])))
                 elif self.path == "/api/review_done": self.send(review_done())
                 elif self.path == "/api/undo_apply": self.send(undo_apply())
-                elif self.path == "/api/rename_apply": self.send(apply_edits(body.get("edits", []), set(body.get("skips", [])), body.get("rechecks", []), body.get("moves", [])))
+                elif self.path == "/api/rename_apply":
+                    job_begin("Renaming your songs"); res = {}
+                    try: res = apply_edits(body.get("edits", []), set(body.get("skips", [])), body.get("rechecks", []), body.get("moves", []))
+                    finally:
+                        try: job_end("Renaming finished", "%d renamed, %d failed" % (res.get("ok", 0) or 0, res.get("failed", 0) or 0))
+                        except Exception: job_end()
+                    self.send(res)
                 elif self.path == "/api/cover": set_cover(body["path"], base64.b64decode(body["data"])); self.send({"ok": 1})
                 elif self.path == "/api/setdir":
                     r = set_dir(body["which"], body["path"], body.get("move")); self.send(r if isinstance(r, dict) else {"ok": 1})
@@ -2006,6 +2087,9 @@ html,body{margin:0;height:100%;background:var(--background)}
 .tk2{position:absolute;color:#fff;z-index:1;display:flex}
 .art.big{width:64px;height:64px;border-radius:14px}
 .t{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.s{font-size:13px;color:var(--muted)}
+.wsb{position:fixed;left:14px;right:14px;bottom:calc(92px + env(safe-area-inset-bottom));z-index:30;background:var(--card,#262b40);border:1px solid var(--border,#3a3f55);border-radius:14px;padding:11px 14px 12px;box-shadow:0 6px 24px rgba(0,0,0,.35);display:none}
+.wsb .wt{display:flex;justify-content:space-between;font-size:13px;gap:10px}.wsb .wt span:last-child{color:var(--muted)}
+.wsb .wl{height:6px;background:var(--border,#3a3f55);border-radius:3px;margin-top:8px;overflow:hidden}.wsb .wl i{display:block;height:100%;width:0;background:var(--accent);border-radius:3px;transition:width .7s ease-out}
 .fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:3;cursor:pointer}
 .mn{position:fixed;max-height:68dvh;overflow-y:auto;right:16px;bottom:84px;background:var(--menu);border-radius:12px;padding:6px;z-index:7;display:none}
 .mi{display:flex;gap:10px;align-items:center;padding:10px 14px;font-size:15px;cursor:pointer;white-space:nowrap}
@@ -2228,7 +2312,7 @@ if(kd=='a'){on=allSel(alIds(x.t));att='data-a="'+encodeURIComponent(x.t)+'"';sub
 return'<div class="r'+(on?' sel':'')+'" '+att+'>'+tl(on,p)+'<div style="min-width:0"><div class="t'+(kd=='a'?' wrap':'')+'">'+esc(x.t)+'</div><div class="s">'+esc(sub)+'</div></div></div>'}).join('')+'<div style="height:100px"></div>';l.scrollTop=st;lmap=null;$('pc2').textContent=a.filter(x=>!x.gap&&!x.dymHead&&!x.dym).length+{s:' songs',a:' albums',r:' artists',p:' playlists'}[kd]}
 function renderPage(){const k=page&&page.k;chkSync();rb.style.display=k=='rn'&&!ps.size?'flex':'none';$('pk').style.display=k=='rn'&&ps.size?'flex':'none';$('pkn').textContent=ps.size+' selected';xb.style.display=(k=='pk'||k=='ed'||k=='ped'||(k=='mg'&&(!page.mode||page.mode=='merge'))||(k=='ms'&&(page.sel.size||page.selA.size)))?'flex':'none';if(k=='mg')$('xn').textContent='Next';if(k=='ms')$('xn').textContent='Next';$('eb').style.display=k=='pll'&&page.mode=='export'&&page.psel.size?'flex':'none';if(k=='pll')$('ebn').textContent=page.psel.size+' selected';fabU();if(!page){pg.style.display='none';return}const ids=D.map((d,i)=>i),bk='<div class="bk" id="bk" role="button" aria-label="Back">'+ic('go-back',28)+'</div>';let h;
 if(k=='pl'||k=='pll'||k=='ped'){h=plPage(k,bk)}
-else if(k=='rn'){h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs" style="padding:0"><span data-rt="0" class="'+(page.rt?'':'on')+'">Renamed songs</span><span data-rt="1" class="'+(page.rt?'on':'')+'">To review</span></div></div>'+(page.rt?'':'<div class="srt"><span id="rcnt">'+ids.filter(i=>D[i].rn).length+(ids.filter(i=>D[i].rn).length==1?' song':' songs')+'</span><button id="psb" style="margin-left:auto">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button></div>')+'<div class="pl" id="pkl" style="padding:0 10px">'+(page.rt?rnReview():(()=>{const rr=ids.filter(i=>D[i].rn),so=a=>ord(a.map(i=>({t:D[i].t,i})),page.m).map(x=>x.gap?x:x.i),LR=x=>x.gap?'<div style="height:120px"></div>':rowH(x),nw=so(rr.filter(i=>!D[i].rc)),rcs=so(rr.filter(i=>D[i].rc));if(!rr.length)return'<div style="padding:24px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs need renaming.</div>';return nw.map(LR).join('')+(nw.length&&rcs.length?'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>':'')+rcs.map(LR).join('')})())+'<div style="height:100px"></div></div>'}
+else if(k=='rn'){h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs" style="padding:0"><span data-rt="0" class="'+(page.rt?'':'on')+'">Renamed songs</span><span data-rt="1" class="'+(page.rt?'on':'')+'">To review</span></div></div>'+(page.rt?'':'<div class="srt"><span id="rcnt">'+ids.filter(i=>D[i].rn).length+(ids.filter(i=>D[i].rn).length==1?' song':' songs')+'</span><button id="psb" style="margin-left:auto">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button></div>')+'<div class="pl" id="pkl" style="padding:0 10px">'+(page.rt?rnReview():(()=>{const rr=ids.filter(i=>D[i].rn),so=a=>ord(a.map(i=>({t:D[i].t,i})),page.m).map(x=>x.gap?x:x.i),LR=x=>x.gap?'<div style="height:120px"></div>':rowH(x),nw=so(rr.filter(i=>!D[i].rc&&!D[i].web)),rcs=so(rr.filter(i=>D[i].rc)),wbs=so(rr.filter(i=>D[i].web&&!D[i].rc));if(!rr.length)return'<div style="padding:24px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs need renaming.</div>';return nw.map(LR).join('')+(nw.length&&rcs.length?'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>':'')+rcs.map(LR).join('')+(wbs.length?'<div style="height:120px"></div><div style="font-size:13px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;padding:0 8px 12px">Songs found online</div>'+wbs.map(LR).join(''):'')})())+'<div style="height:100px"></div></div>'}
 else if(k=='pk'){$('xn').textContent=page.mode=='pladd'||page.mode=='simpick'?'Add':page.mode=='simseed'?'Search':page.target!==undefined?'Save':'Next';const so=page.mode=='to'||page.mode=='alb',hd=page.mode=='simseed'?'<div class="pt">Find songs similar to…</div>':page.mode=='simpick'?'<div class="pt">Similar songs</div>':PLM()?'<div class="tabs" style="padding:0">'+['Songs','Artists'].map((n,j)=>'<span data-sub="'+j+'" class="'+(page.sub==j?'on':'')+'">'+n+'</span>').join('')+'</div>':page.mode=='albums'?'<div class="pt">Albums</div>':so?'<div class="pt">Songs</div>':'<div class="tabs" style="padding:0"><span data-sub="0" class="'+(page.sub==0?'on':'')+'">Songs</span><span data-sub="1" class="'+(page.sub==1?'on':'')+'">Albums</span></div>';h=page.open?'<div class="hd ov">'+bk+'</div><div class="pl ov" id="pkl" style="padding:64px 10px 0"></div>':'<div class="hd" style="justify-content:center;padding-bottom:0">'+hd+'</div>'+SR(page.q,'pq')+'<div class="srt"><button id="psb">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button><span style="margin-left:auto" id="pc2"></span></div><div class="pl" id="pkl" style="padding:0 10px"></div>'}
 else if(k=='pa'){h=simpleHd(bk,'Choose an artist')}
 else if(k=='mg'){h=simpleHd(bk,page.mode=='miss'?'Missing songs: choose an artist':page.mode=='auto'?'Auto create: choose an artist':'Merge artists')}
@@ -2500,19 +2584,36 @@ const SB=smoothBar();
 const Q=window.__qk={on:true,hid:0,cancelled:false,cancel(){if(!Q.on)return;Q.on=false;Q.cancelled=true;SB.stop();document.removeEventListener('visibilitychange',Q.vis);md.style.display='none';toast('Rename canceled')},
   vis(){if(document.visibilityState==='hidden'){Q.hid=Q.hid||Date.now()}else{const away=Q.hid?Date.now()-Q.hid:0;Q.hid=0;if(Q.on&&away>4000&&Q.again)Q.again()}}};
 document.addEventListener('visibilitychange',Q.vis);
-const r=await new Promise(res=>{api('/api/rename_plan',{}).then(res);Q.again=()=>{Q.again=null;api('/api/rename_plan',{}).then(res)}});
+const r=await new Promise(res=>{api('/api/rename_plan',{web:false}).then(res);Q.again=()=>{Q.again=null;api('/api/rename_plan',{web:false}).then(res)}});
 document.removeEventListener('visibilitychange',Q.vis);
 if(Q.cancelled)return;Q.on=false;
 if(r.error)SB.stop();
 if(r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}
 await SB.finish();await new Promise(s=>setTimeout(s,250));if(Q.cancelled)return;
 D=D.filter(d=>!d.rn);D=r.items.map(it=>({t:it.title,a:it.artist,al:it.album||'',g:it.genre||'',y:it.year||'',tr:it.track||'',len:it.len||'',f:FM[it.format]||it.format,sz:it.size||'',p:'',ap:it.src||'',old:stem(it.old),of:it.old,new:it.new,rc:it.recheck?1:0,rn:1})).concat(D);
-md.style.display='none';pend={};sync();pn.style.display='none';cur=-1;page=null;go({k:'rn',rev:r.rev||[],rt:0});render()}
+md.style.display='none';pend={};sync();pn.style.display='none';cur=-1;page=null;go({k:'rn',rev:r.rev||[],rt:0});render();webStart(r)}
+/* ===== step 2 of renaming: the songs it could not place are searched for online in the background ===== */
+const WS={on:false,id:0,since:0,done:0,total:0,found:0,tm:null,el:null};
+function wsBar(){let e=WS.el;if(!e){e=WS.el=document.createElement('div');e.className='wsb';e.innerHTML='<div class="wt"><span id="wst">Searching online for the rest of the songs</span><span id="wsp">0%</span></div><div class="wl"><i id="wsi"></i></div>';document.body.appendChild(e)}
+ const show=(WS.on||WS.fin)&&page&&page.k=='rn';e.style.display=show?'block':'none';if(!show)return;
+ const pc=WS.total?Math.round(100*WS.done/WS.total):0;$('wsp').textContent=(WS.on?pc:100)+'%';$('wsi').style.width=(WS.on?pc:100)+'%';$('wst').textContent=WS.on?'Searching online for the rest of the songs ('+WS.found+' found)':'Online search finished: '+WS.found+' found'}
+const rpg0=renderPage;renderPage=function(){rpg0.apply(this,arguments);wsBar()};
+function mkRn(it){return{t:it.title,a:it.artist,al:it.album||'',g:it.genre||'',y:it.year||'',tr:it.track||'',len:it.len||'',f:FM[it.format]||it.format,sz:it.size||'',p:'',ap:it.src||'',old:stem(it.old),of:it.old,new:it.new,rc:0,rn:1,web:1}}
+async function wsPoll(){if(!WS.on)return;const id=WS.id,r=await api('/api/rename_web_status',{since:WS.since});if(!WS.on||id!==WS.id||!r||r.error)return;
+ if(r.id!==undefined&&WS.srv!==undefined&&r.id!==WS.srv)return;
+ WS.since=r.n;WS.done=r.done;WS.total=r.total||WS.total;
+ if(r.found&&r.found.length){const gone=new Set();r.found.forEach(it=>{D.push(mkRn(it));gone.add(it.src);WS.found++});if(page&&page.k=='rn'){page.rev=(page.rev||[]).filter(x=>!gone.has(x.path))}}
+ if(!r.running){WS.on=false;WS.fin=true;clearInterval(WS.tm);WS.tm=null;if(page&&page.k=='rn')rp();else wsBar();toast(WS.found?WS.found+(WS.found==1?' song':' songs')+' found online':'No more songs found online');setTimeout(()=>{WS.fin=false;wsBar()},4000);return}
+ if(page&&page.k=='rn'&&r.found&&r.found.length&&!ps.size&&!open())rp();else wsBar()}
+async function webStart(r){webStop();if(!r||!r.todo||!(r.rev||[]).length)return;const x=await api('/api/rename_web',{rev:r.rev});if(!x||!x.total)return;
+ WS.on=true;WS.fin=false;WS.srv=x.id;WS.id++;WS.since=0;WS.done=0;WS.total=x.total;WS.found=0;wsBar();clearInterval(WS.tm);WS.tm=setInterval(wsPoll,1500)}
+function webStop(){if(WS.on){WS.on=false;api('/api/rename_web_cancel',{})}WS.fin=false;clearInterval(WS.tm);WS.tm=null;wsBar()}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&WS.on)wsPoll()});
 $('pkc').onclick=()=>{ps.clear();renderPage()};
 $('pks').onclick=()=>{const n=ps.size,ix=[...ps].sort((a,b)=>b-a);ix.forEach(i=>{SK.push(D[i].of);D.splice(i,1)});ps.clear();cur=-1;renderPage();render();toast(n+(n==1?' song':' songs')+' left unchanged')};
 function dropRn(){D=D.filter(d=>!d.rn)}
 function keepDrafts(){D.forEach(d=>{if(d.rn&&d.dr){d.ed={...(d.ed||{}),...d.dr};Object.assign(d,d.dr);delete d.dr}})}
-$('rs').onclick=async()=>{discard();pn.style.display='none';cur=-1;const drs=D.filter(d=>d.rn&&d.dr);
+$('rs').onclick=async()=>{webStop();discard();pn.style.display='none';cur=-1;const drs=D.filter(d=>d.rn&&d.dr);
 if(drs.length&&!(page&&page.chk)){const n=drs.length;pop('<div style="font-size:18px;font-weight:500">Keep your unsaved changes?</div><div style="font-size:14px;color:var(--muted);margin:12px 0 16px;line-height:1.45">'+n+(n==1?' song has':' songs have')+' changes you did not save. What should happen to them?</div><button class="bsv" id="dk1" style="width:100%;margin-bottom:10px;flex:none">Yes, continue with the changes</button><button class="bc" id="dk2" style="width:100%;margin-bottom:10px;flex:none">Check them first</button><button class="bc" id="dk3" style="width:100%;flex:none">No, throw them away</button>',()=>{$('dk1').onclick=()=>{md.style.display='none';keepDrafts();$('rs').click()};$('dk2').onclick=()=>{md.style.display='none';page.chk=1;rp();toast('Make sure you like these changes. Open each highlighted song and press Save or Cancel')};$('dk3').onclick=()=>{md.style.display='none';D.forEach(d=>{delete d.dr});$('rs').click()}});return}
 if(drs.length)keepDrafts();
 const R=D.filter(d=>d.rn),skips=[...SK,...R.filter(d=>d.rv&&!d.rc).map(d=>d.of)],K={t:'title',a:'artist',al:'album',g:'genre',y:'year',tr:'track'},tg=d=>{const t={};Object.keys(d.ed||{}).forEach(k=>t[K[k]]=d.ed[k]);return t},edits=R.filter(d=>d.ed&&!d.rv&&!d.rc).map(d=>({new:d.new,src:d.ap,tags:tg(d)})),rechecks=R.filter(d=>d.rc&&!d.rv).map(d=>({path:d.ap,new:d.new,title:d.t,artist:d.a,tags:tg(d)}));
@@ -2520,7 +2621,7 @@ pop('<div style="font-size:18px;font-weight:500">Renaming songs</div><div style=
 const moves=R.filter(d=>!d.rc&&!d.rv&&d.ap).map(d=>({src:d.ap,new:d.new})),r=await api('/api/rename_apply',{edits,skips,rechecks,moves});if(r&&r.undo){UNDO.push({k:'s'});while(UNDO.length>5)UNDO.shift()}dropRn();page=null;renderPage();ps.clear();md.style.display='none';
 if(r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());await load();return}
 setTab(0);m=0;vf=1;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),msgs=[];if(r.ok||!r.updated)msgs.push(sg(r.ok)+' renamed');warmDisc(R.map(d=>d.a));if(r.updated)msgs.push(sg(r.updated)+' updated');if(r.failed>0)msgs.push(sg(r.failed)+' failed');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}await toasts(msgs);await review()};
-$('rc').onclick=()=>{discard();pn.style.display='none';cur=-1;ps.clear();dropRn();page=null;renderPage();render();toast('Rename canceled')};
+$('rc').onclick=()=>{webStop();discard();pn.style.display='none';cur=-1;ps.clear();dropRn();page=null;renderPage();render();toast('Rename canceled')};
 async function review(){const r=await api('/api/review_list',{});if(r.error){pop('<div>Review list failed:</div><div style="color:var(--muted);font-size:13px;margin-top:8px;word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(r.moved)toast(r.moved+(r.moved==1?' song':' songs')+' moved to To review');if(!REV.length){plAfterAsk();return}let ri=0;
 const end=async()=>{await api('/api/review_done',{});md.style.display='none';await load();toast('Review finished');plNeed=1;plAfterAsk()};
 const next=()=>{ri++;if(ri>=REV.length)end();else show()};
