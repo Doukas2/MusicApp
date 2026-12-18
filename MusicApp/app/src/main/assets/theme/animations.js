@@ -13,7 +13,7 @@ window.ANIM={
     flickSpeed:0.45,    // ... or flick faster than this (pixels per millisecond) and the tab changes
     edgeResistance:0.3, // on the first / last tab the page only follows the finger this much (0 = not at all)
     lockDistance:10,    // pixels the finger must travel before the app decides "sideways" or "down"
-    settleMs:340,       // how long the page takes to slide into place when Animations is ON
+    settleMs:440,       // how long the page takes to slide into place when Animations is ON
     settleFastMs:150    // ... and when Animations is OFF (quick, but still smooth)
   },
 
@@ -28,6 +28,7 @@ window.ANIM={
   topbar:{
     follow:1,           // 1 = the bar moves exactly as fast as the list (2 = twice as fast, 0.5 = half as fast)
     showIfVisible:0.5,  // let go with at least this much of the bar visible and it opens fully; with less it hides
+    tabBarMs:380,       // how long the top bar takes to grow / shrink when you change tab
     settleMs:110,       // how long after you stop scrolling before it finishes opening / hiding
     snapMs:220          // how long that last slide takes
   },

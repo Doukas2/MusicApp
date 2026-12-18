@@ -109,3 +109,6 @@ html .top.snap .hw>*{transition:transform var(--hw-snap,.22s) cubic-bezier(.25,.
 .sw-lines.sw-up>i{animation:swLineUp var(--sw-ms) cubic-bezier(.3,.6,.4,1) both}
 .sw-lines.sw-dn>i{animation:swLineDn var(--sw-ms) cubic-bezier(.3,.6,.4,1) both}
 
+/* search bar appears gently when you come back to a tab that has one */
+@keyframes sfade{from{opacity:0}to{opacity:1}}
+html .top .srt.sfade,html .top .sr.sfade{animation:sfade .34s ease-out both}
