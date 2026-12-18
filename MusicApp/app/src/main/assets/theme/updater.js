@@ -15,8 +15,8 @@ window.UPDATER=(function(){
   function put(k,v){try{localStorage.setItem(k,v)}catch(e){}}
   function repo(){return get('updRepo','').trim()}   /* empty = the app's own default (set by the GitHub workflow) */
   /* the access token (only needed for a PRIVATE repository) is kept by the Android app, not in the page */
-  function token(){try{if(window.Android&&Android.getUpdateToken)return Android.getUpdateToken()||''}catch(e){}return get('updTok','')}
-  function saveToken(t){try{if(window.Android&&Android.setUpdateToken){Android.setUpdateToken(t);return}}catch(e){}put('updTok',t)}
+  function token(){return''}
+  function saveToken(t){}
   function params(){return{repo:repo(),token:token()}}
   function mb(n){return n?(n/1048576).toFixed(1)+' MB':''}
   function sleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
@@ -117,17 +117,16 @@ window.UPDATER=(function(){
   /* ---- Settings > Advanced settings > Updates ---- */
   function info(){return api('/api/update_status',{})}
   function section(i){
-    var v=i&&i.versionName?i.versionName:'',has=!!token();
+    var v=i&&i.versionName?i.versionName:'';
     return '<div class="sh" style="margin-top:18px">Updates</div><div class="s" style="margin:4px 0 8px">'+(v?'Installed version: '+esc(v):'Installed version: unknown')+'</div>'+
       '<button class="bt" id="updchk" style="width:100%;margin-top:8px">Check for updates now</button>'+
       '<input class="in" id="updrepo" autocomplete="off" spellcheck="false" placeholder="owner/repository" value="'+esc(repo()||(i&&i.repo)||'')+'" style="margin-top:8px">'+
-      '<input class="in" id="updtok" type="password" autocomplete="off" placeholder="Access token (private repositories only)" value="'+(has?'\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022':'')+'" style="margin-top:8px">'+
-      '<div class="nt">The app checks for a newer version every time it opens, and installs it for you. The repository and the token are only needed if you use a private GitHub repository (a read-only fine-grained token for just that repository).</div>'}
+      '<div class="nt">The app checks for a newer version every time it opens, and installs it for you.</div>'}
   function bind(root){
-    var rp=root.querySelector('#updrepo'),tk=root.querySelector('#updtok'),dots=/^\u2022+$/;
-    var saveRepo=function(){put('updRepo',rp.value.trim())},saveTok=function(){var v=tk.value.trim();if(!dots.test(v))saveToken(v)};
-    rp.onchange=saveRepo;tk.onchange=saveTok;tk.onfocus=function(){if(dots.test(tk.value))tk.value=''};
-    root.querySelector('#updchk').onclick=function(){saveRepo();saveTok();var m=g('md');if(m)m.style.display='none';check(true)}}
+    var rp=root.querySelector('#updrepo');
+    var saveRepo=function(){put('updRepo',rp.value.trim())};
+    rp.onchange=saveRepo;
+    root.querySelector('#updchk').onclick=function(){saveRepo();var m=g('md');if(m)m.style.display='none';check(true)}}
 
   /* ---- when the app opens (straight away), and when you come back to it ---- */
   function start(){
