@@ -81,6 +81,9 @@ CL_LOCK = threading.RLock()
 # Looks every artist up once on the web (correct spelling; Greek name for Greek artists whose songs are mostly Greek;
 # Greek spelling of titles written in Greeklish). Answers are remembered in web_cache.json, so the rename you see in the
 # list and the rename that is applied afterwards always agree, and nothing is asked twice.
+TL = threading.local()      # TL.dl: the moment this thread must stop looking for one song
+PER_SONG = 20               # seconds the app spends on ONE song online, then it gives up on it and goes on
+def _late(): return bool(getattr(TL, "dl", 0)) and time.time() > TL.dl
 WEB = {"fails": 0, "net": False, "until": 0.0, "down": False, "last": 0.0}
 WEBC = {}
 WEB_LOCK = threading.Lock()
@@ -110,10 +113,10 @@ def web_save():
 
 def _mb(path):
     """One MusicBrainz request (they allow about one per second). Retries when they are busy. Returns None if offline, out of time, or it failed."""
-    if not WEB["net"] or time.time() > WEB["until"]: return None
+    if not WEB["net"] or time.time() > WEB["until"] or _late(): return None
     with WEB_LOCK:
         for attempt in range(3):
-            if WEB["fails"] >= 3 or time.time() > WEB["until"]: return None
+            if WEB["fails"] >= 3 or time.time() > WEB["until"] or _late(): return None
             wait = WEB["last"] + 1.1 - time.time()
             if wait > 0: time.sleep(wait)
             try:
@@ -129,9 +132,11 @@ def _mb(path):
 
 # ---- Deezer: fast, no key, knows Greek names, has covers. First choice for artist look-ups. ----
 def dz_get(path, params=None, timeout=6):
+    if WEB.get("off"): return None          # step 1 of renaming never waits for the internet
     url = "https://api.deezer.com/" + path + (("?" + urllib.parse.urlencode(params)) if params else "")
     last = None
     for attempt in range(3):
+        if _late(): return None
         try:
             d = http_json(url, timeout)
             if isinstance(d, dict) and d.get("error"):
@@ -194,7 +199,7 @@ def web_artist(name):
 
 def web_fix(title, artists, idx=None):
     """Better spelling for artists that are not already in the library, Greek name and Greek title for mostly-Greek artists."""
-    if not CFG.get("web", 1): return title, artists
+    if not CFG.get("web", 1) or WEB.get("off"): return title, artists
     res, greek = [], False
     for x in artists:
         if idx is not None and x in idx.counts: res.append(x); greek = greek or bool(_GR.search(x)); continue
@@ -1144,10 +1149,10 @@ def job_end(title="", text=""):
 
 def plan(web=False):
     """Step 1: everything the app can understand by itself (no internet), so the list is there at once."""
-    WEB.update(fails=0, net=bool(web and CFG.get("web", 1)), down=False, until=time.time() + 40, last=0.0)
+    WEB.update(fails=0, net=bool(web and CFG.get("web", 1)), down=False, until=time.time() + 40, last=0.0, off=not web)
     try: return _plan(web)
     finally:
-        WEB["net"] = False; web_save()
+        WEB["net"] = False; WEB["off"] = False; web_save()
 
 WJ = {"id": 0, "running": False, "done": 0, "total": 0, "found": [], "cancel": False}
 
@@ -1179,16 +1184,24 @@ def _web_job(jid, todo):
         WEB.update(fails=0, net=True, down=False, until=time.time() + min(900, 30 + 12 * len(todo)), last=0.0)   # a hard time limit: it can never loop forever
         def one(r):
             if WJ["cancel"] or WJ["id"] != jid or time.time() > WEB["until"]: return r, None
+            TL.dl = time.time() + PER_SONG
             try: return r, web_resolve(r["file"])
             except Exception: return r, None
-        with cf.ThreadPoolExecutor(4) as ex:
-            for f in cf.as_completed([ex.submit(one, r) for r in todo]):
+            finally: TL.dl = 0
+        ex = cf.ThreadPoolExecutor(4)
+        try:
+            for f in cf.as_completed([ex.submit(one, r) for r in todo], timeout=max(30, WEB["until"] - time.time())):
                 r, w = f.result()
                 if WJ["id"] != jid: continue
                 WJ["done"] += 1
                 if w:
                     try: WJ["found"].append(_web_item(r, w)); found += 1
                     except Exception: log_exc("web item")
+        except cf.TimeoutError: log("online search: stopped waiting (time limit)")
+        finally:
+            try: ex.shutdown(wait=False, cancel_futures=True)
+            except TypeError: ex.shutdown(wait=False)
+            if WJ["id"] == jid: WJ["done"] = WJ["total"]
     except Exception: log_exc("web job")
     finally:
         WEB["net"] = False
@@ -2594,9 +2607,9 @@ D=D.filter(d=>!d.rn);D=r.items.map(it=>({t:it.title,a:it.artist,al:it.album||'',
 md.style.display='none';pend={};sync();pn.style.display='none';cur=-1;page=null;go({k:'rn',rev:r.rev||[],rt:0});render();webStart(r)}
 /* ===== step 2 of renaming: the songs it could not place are searched for online in the background ===== */
 const WS={on:false,id:0,since:0,done:0,total:0,found:0,tm:null,el:null};
-function wsBar(){let e=WS.el;if(!e){e=WS.el=document.createElement('div');e.className='wsb';e.innerHTML='<div class="wt"><span id="wst">Searching online for the rest of the songs</span><span id="wsp">0%</span></div><div class="wl"><i id="wsi"></i></div>';document.body.appendChild(e)}
+function wsBar(){let e=WS.el;if(!e){e=WS.el=document.createElement('div');e.className='wsb';e.innerHTML='<div class="wt"><span id="wst">Searching online for the rest of the songs</span><span id="wsp">0%</span></div><div class="wl"><i id="wsi"></i></div><button class="bc" id="wsk" style="margin-top:10px;width:100%;flex:none;padding:8px">Skip</button>';document.body.appendChild(e);$('wsk').onclick=webSkip}
  const show=(WS.on||WS.fin)&&page&&page.k=='rn';e.style.display=show?'block':'none';if(!show)return;
- const pc=WS.total?Math.round(100*WS.done/WS.total):0;$('wsp').textContent=(WS.on?pc:100)+'%';$('wsi').style.width=(WS.on?pc:100)+'%';$('wst').textContent=WS.on?'Searching online for the rest of the songs ('+WS.found+' found)':'Online search finished: '+WS.found+' found'}
+ const pc=WS.total?Math.round(100*WS.done/WS.total):0;$('wsp').textContent=(WS.on?pc:100)+'%';$('wsi').style.width=(WS.on?pc:100)+'%';$('wsk').style.display=WS.on?'block':'none';$('wst').textContent=WS.on?'Searching online for the rest of the songs ('+WS.found+' found)':'Online search finished: '+WS.found+' found'}
 const rpg0=renderPage;renderPage=function(){rpg0.apply(this,arguments);wsBar()};
 function mkRn(it){return{t:it.title,a:it.artist,al:it.album||'',g:it.genre||'',y:it.year||'',tr:it.track||'',len:it.len||'',f:FM[it.format]||it.format,sz:it.size||'',p:'',ap:it.src||'',old:stem(it.old),of:it.old,new:it.new,rc:0,rn:1,web:1}}
 async function wsPoll(){if(!WS.on)return;const id=WS.id,r=await api('/api/rename_web_status',{since:WS.since});if(!WS.on||id!==WS.id||!r||r.error)return;
@@ -2607,6 +2620,8 @@ async function wsPoll(){if(!WS.on)return;const id=WS.id,r=await api('/api/rename
  if(page&&page.k=='rn'&&r.found&&r.found.length&&!ps.size&&!open())rp();else wsBar()}
 async function webStart(r){webStop();if(!r||!r.todo||!(r.rev||[]).length)return;const x=await api('/api/rename_web',{rev:r.rev});if(!x||!x.total)return;
  WS.on=true;WS.fin=false;WS.srv=x.id;WS.id++;WS.since=0;WS.done=0;WS.total=x.total;WS.found=0;wsBar();clearInterval(WS.tm);WS.tm=setInterval(wsPoll,1500)}
+async function webSkip(){if(!WS.on)return;await wsPoll();const n=WS.found,left=Math.max(0,WS.total-WS.found);WS.on=false;WS.fin=false;clearInterval(WS.tm);WS.tm=null;await api('/api/rename_web_cancel',{});wsBar();if(page&&page.k=='rn')rp();
+ pop('<div style="font-size:18px;font-weight:500">Stopped searching for songs</div><div style="color:var(--muted);margin-top:12px;font-size:14px;line-height:1.5">'+n+(n==1?' song was':' songs were')+' found online and stay in the list. The other '+left+(left==1?' song is':' songs are')+' in the "To review" list.</div>'+okb())}
 function webStop(){if(WS.on){WS.on=false;api('/api/rename_web_cancel',{})}WS.fin=false;clearInterval(WS.tm);WS.tm=null;wsBar()}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&WS.on)wsPoll()});
 $('pkc').onclick=()=>{ps.clear();renderPage()};
