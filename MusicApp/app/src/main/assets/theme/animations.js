@@ -35,9 +35,11 @@ window.ANIM={
   /* ---- SWITCHING SONGS while the song panel is open (only when Animations is on) ---- */
   songSwitch:{
     on:true,            // false = no effect
-    ms:300,             // how long it takes (quick)
+    ms:240,             // how long it takes (quick)
     blur:6,             // how blurry the moving song gets (pixels, 0 = not blurry)
-    travel:1            // how far it moves, as a part of the panel height (1 = a full panel, 0.5 = half)
+    travel:1,           // how far it moves, as a part of the panel height (1 = a full panel, 0.5 = half)
+    lines:9,            // how many speed lines (0 = none)
+    lineOpacity:0.5     // how visible they are (0 to 1)
   },
 
   /* ---- THE WELCOME POP-UP (the first time the app opens) ---- */

@@ -100,3 +100,12 @@ html .top.snap .hw>*{transition:transform var(--hw-snap,.22s) cubic-bezier(.25,.
 .sw-ghost.sw-dn>*{animation:swOutDn var(--sw-ms) cubic-bezier(.55,0,.25,1) both}
 .pn.sw-go.sw-up>*{animation:swInUp var(--sw-ms) cubic-bezier(.2,.75,.25,1) both}
 .pn.sw-go.sw-dn>*{animation:swInDn var(--sw-ms) cubic-bezier(.2,.75,.25,1) both}
+
+/* speed lines (made by the app while a song is switched): thin streaks that race along with the movement and fade */
+.sw-lines{position:fixed;z-index:8;pointer-events:none;overflow:hidden}
+.sw-lines>i{position:absolute;border-radius:2px;background:linear-gradient(to bottom,transparent,var(--text,#fff) 45%,var(--text,#fff) 55%,transparent);opacity:0;will-change:transform,opacity}
+@keyframes swLineUp{0%{transform:translate3d(0,50%,0);opacity:0}25%{opacity:var(--sw-lo,.5)}100%{transform:translate3d(0,-170%,0);opacity:0}}
+@keyframes swLineDn{0%{transform:translate3d(0,-50%,0);opacity:0}25%{opacity:var(--sw-lo,.5)}100%{transform:translate3d(0,170%,0);opacity:0}}
+.sw-lines.sw-up>i{animation:swLineUp var(--sw-ms) cubic-bezier(.3,.6,.4,1) both}
+.sw-lines.sw-dn>i{animation:swLineDn var(--sw-ms) cubic-bezier(.3,.6,.4,1) both}
+
