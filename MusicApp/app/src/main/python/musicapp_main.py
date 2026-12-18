@@ -1708,45 +1708,6 @@ def _icon_index():
         _ICON_INDEX = idx
     return _ICON_INDEX
 
-ICON_BOLD = 0.022    # how much thicker icons are drawn (a part of the icon size). 0 = exactly as drawn
-ICON_PAD = 0.04      # empty margin kept around the shape (a part of the icon size)
-
-def _tidy_svg(data):
-    """Makes a drawn SVG fill its square (so a small or off-centre drawing is not tiny) and a little bolder (so thin lines
-    stay readable when the icon is shown small). Only for SVGs made of plain filled paths; anything else is left untouched."""
-    try:
-        t = data.decode("utf-8")
-        if "<svg" not in t or "stroke" in t or re.search(r"<(?!/?(svg|path)[\s>/])[A-Za-z]", t.split("<svg", 1)[1].split(">", 1)[1]): return data
-        ds = re.findall(r'\sd="([^"]+)"', t)
-        if not ds: return data
-        xs, ys = [], []
-        for d in ds:
-            tok = re.findall(r"[A-Za-z]|-?\d*\.?\d+(?:[eE][-+]?\d+)?", d); i = 0; cmd = ""
-            while i < len(tok):
-                if tok[i].isalpha():
-                    cmd = tok[i]; i += 1
-                    if cmd not in "MLCZHV": return data
-                    continue
-                if cmd in "ML": xs.append(float(tok[i])); ys.append(float(tok[i + 1])); i += 2
-                elif cmd == "C":
-                    for k in range(3): xs.append(float(tok[i + 2 * k])); ys.append(float(tok[i + 2 * k + 1]))
-                    i += 6
-                elif cmd == "H": xs.append(float(tok[i])); i += 1
-                elif cmd == "V": ys.append(float(tok[i])); i += 1
-                else: return data
-        if not xs or not ys: return data
-        side = max(max(xs) - min(xs), max(ys) - min(ys))
-        if side <= 0: return data
-        sw = side * ICON_BOLD; box = side * (1 + 2 * ICON_PAD) + sw
-        cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
-        vb = 'viewBox="%.2f %.2f %.2f %.2f"' % (cx - box / 2, cy - box / 2, box, box)
-        head, rest = t.split("<svg", 1); tag, body = rest.split(">", 1)
-        tag = re.sub(r'\s(viewBox|width|height)="[^"]*"', "", tag)
-        body = re.sub(r"<path\b", '<path stroke="currentColor" stroke-width="%.2f" stroke-linejoin="round"' % sw, body)
-        return (head + "<svg " + vb + tag + ">" + body).encode("utf-8")
-    except Exception:
-        return data
-
 def read_icon(name):
     """An icon from MusicApp/app/icons (packed into the APK). The name is matched loosely (capitals, - and _ do not matter).
     If several files match (rename.svg and Rename.svg): the one with a capital letter wins (your own icons), then .svg before .png before .webp."""
@@ -1760,7 +1721,7 @@ def read_icon(name):
         data = _asset_bytes(best)
         if data is not None:
             ext = best.rsplit(".", 1)[-1].lower()
-            return (_tidy_svg(data) if ext == "svg" else data), dict(ICON_TYPES)[ext]
+            return data, dict(ICON_TYPES)[ext]
     return None, None
 
 # ---------------------------------------------------------------- app updates (from the GitHub repository)
@@ -2654,7 +2615,10 @@ function frame(eff){const w=width();
   titles(S.k0+(S.k1-S.k0)*p)}
 function settle(eff0,target,commit){pbusy=true;ls.style.pointerEvents='none';
   const w=width(),fast=!animOn(),base=fast?K('settleFastMs',150):K('settleMs',340),dur=Math.max(fast?70:110,base*Math.abs(target-eff0)/w),t0=performance.now();
-  const step=now=>{const u=clamp((now-t0)/dur,0,1),e=1-Math.pow(1-u,3);frame(eff0+(target-eff0)*e);if(u<1)raf=requestAnimationFrame(step);else done(commit)};
+  const tap=eff0===0&&target!==0;   /* a tap on a tab name starts from standing still: gentle start AND end. A finger release is already moving: only a gentle end */
+  const step=now=>{const u=clamp((now-t0)/dur,0,1),e=tap?(u<.5?4*u*u*u:1-Math.pow(-2*u+2,3)/2):1-Math.pow(1-u,3);frame(eff0+(target-eff0)*e);
+    if(u<1)raf=requestAnimationFrame(step);
+    else raf=requestAnimationFrame(()=>{raf=requestAnimationFrame(()=>done(commit))})};   /* let the last frame be shown BEFORE the heavy list drawing starts (that hitch was the jump) */
   raf=requestAnimationFrame(step)}
 function done(commit){cancelAnimationFrame(raf);const t=S&&S.t;
   ls.style.transform='';ls.style.opacity='';ls.style.willChange='';ls.style.pointerEvents='';
@@ -2712,8 +2676,8 @@ ls.addEventListener('click',e=>{if(Date.now()<clickBlock){e.stopPropagation();e.
 (function(){
 const SW=(k,d)=>{const a=window.ANIM&&ANIM.songSwitch;return a&&a[k]!=null?a[k]:d};
 const fxOn=()=>{try{return THEME.anim()}catch(e){return true}};
-let gh=null,tm=0;
-function clean(){clearTimeout(tm);if(gh){gh.remove();gh=null}pn.classList.remove('sw-go','sw-up','sw-dn')}
+let gh=null,tm=0,fxl=null;
+function clean(){clearTimeout(tm);if(gh){gh.remove();gh=null}if(fxl){fxl.remove();fxl=null}pn.classList.remove('sw-go','sw-up','sw-dn')}
 const rowOf=i=>{const q='.r[data-i="'+i+'"],.tk[data-i="'+i+'"]';return(page&&pg.querySelector(q))||ls.querySelector(q)};
 const openP0=openP;
 openP=function(i){
@@ -2730,9 +2694,33 @@ openP=function(i){
   gh.style.cssText='left:'+r.left+'px;top:'+r.top+'px;width:'+r.width+'px;height:'+r.height+'px';
   pn.parentNode.insertBefore(gh,pn.nextSibling);gh.scrollTop=pn.scrollTop;
   pn.classList.add('sw-go',dir);
+  /* speed lines: thin streaks racing in the direction of the movement */
+  const nl=SW('lines',9);fxl&&fxl.remove();fxl=null;
+  if(nl>0){fxl=document.createElement('div');fxl.className='sw-lines '+dir;
+    fxl.style.cssText='left:'+r.left+'px;top:'+r.top+'px;width:'+r.width+'px;height:'+r.height+'px;--sw-lo:'+SW('lineOpacity',.5);
+    for(let k=0;k<nl;k++){const l=document.createElement('i'),len=Math.round(r.height*(.12+Math.random()*.22));
+      l.style.cssText='left:'+(4+Math.random()*92).toFixed(1)+'%;height:'+len+'px;top:'+Math.round(Math.random()*(r.height-len*.5))+'px;animation-delay:'+Math.round(Math.random()*ms*.25)+'ms;width:'+(1+Math.random()*1.6).toFixed(1)+'px';
+      fxl.appendChild(l)}
+    pn.parentNode.insertBefore(fxl,pn.nextSibling)}
   const res=openP0(i);
   tm=setTimeout(clean,ms+80);
   return res};
+})();
+/* ===== opening / switching songs only updates the two rows that change (before, the whole list was drawn again:
+   slow, and the covers in the list flickered when you switched quickly) ===== */
+(function(){
+const pick0=pick;
+function lightRender(){
+  const rows=x=>[...document.querySelectorAll('.r[data-i="'+x+'"],.tk[data-i="'+x+'"]')].filter(e=>!e.closest('.pager-ghost'));
+  const keep=new Set([cur,lightFrom]);
+  keep.forEach(x=>{if(x<0||x==null)return;const on=(open()&&x===cur)||(msOn&&msel.has(x))||ps.has(x)||asel.has(x);
+    rows(x).forEach(e=>{e.classList.toggle('sel',on);
+      if(e.classList.contains('r')&&!e.closest('#pg')){const t=e.querySelector('.t'),a=e.querySelector('.s');if(t)t.textContent=get(x,'t');if(a&&D[x])a.textContent=D[x].rc?'Was: '+D[x].old:D[x].a}})})}
+let lightFrom=-1;
+pick=function(i){
+  if(open()&&i===cur)return pick0(i);
+  lightFrom=open()?cur:-1;const r0=render;render=lightRender;
+  try{return pick0(i)}finally{render=r0;lightFrom=-1}};
 })();
 ft.onpointerdown=e=>{drag=true;ft.setPointerCapture(e.pointerId);y0=e.clientY;s0=SC().scrollTop;ft.style.opacity=1;clearTimeout(hT);if(hasIx())ixShow();e.preventDefault()};
 ft.onpointermove=e=>{if(!drag)return;const h=SC().clientHeight,sh=SC().scrollHeight,th=ft.offsetHeight;SC().scrollTop=s0+(e.clientY-y0)*(sh-h)/(h-th);ftPos()};
