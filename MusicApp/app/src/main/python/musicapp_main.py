@@ -1693,7 +1693,7 @@ def _norm_icon(n):
     return re.sub(r"[^a-z0-9]", "", str(n).lower())
 
 # when the file for the first name is not in the icons folder, the app uses the older icon named here
-ICON_FALLBACK = {"addtoartist": "add-playlist", "albumview1": "view-list-as-albums", "addalbum": "view-list-as-albums",
+ICON_FALLBACK = {"addtoartist": "add-playlist", "albumview1": "view-list-as-albums", "albumview2": "view-list-as-albums", "addalbum": "view-list-as-albums",
                  "createplaylist": "plus", "importplaylist": "folder", "exportplaylist": "folder", "mergeartists": "add-artist",
                  "missingartist": "search", "updatealbums": "download"}
 
@@ -1708,6 +1708,45 @@ def _icon_index():
         _ICON_INDEX = idx
     return _ICON_INDEX
 
+ICON_BOLD = 0.022    # how much thicker icons are drawn (a part of the icon size). 0 = exactly as drawn
+ICON_PAD = 0.04      # empty margin kept around the shape (a part of the icon size)
+
+def _tidy_svg(data):
+    """Makes a drawn SVG fill its square (so a small or off-centre drawing is not tiny) and a little bolder (so thin lines
+    stay readable when the icon is shown small). Only for SVGs made of plain filled paths; anything else is left untouched."""
+    try:
+        t = data.decode("utf-8")
+        if "<svg" not in t or "stroke" in t or re.search(r"<(?!/?(svg|path)[\s>/])[A-Za-z]", t.split("<svg", 1)[1].split(">", 1)[1]): return data
+        ds = re.findall(r'\sd="([^"]+)"', t)
+        if not ds: return data
+        xs, ys = [], []
+        for d in ds:
+            tok = re.findall(r"[A-Za-z]|-?\d*\.?\d+(?:[eE][-+]?\d+)?", d); i = 0; cmd = ""
+            while i < len(tok):
+                if tok[i].isalpha():
+                    cmd = tok[i]; i += 1
+                    if cmd not in "MLCZHV": return data
+                    continue
+                if cmd in "ML": xs.append(float(tok[i])); ys.append(float(tok[i + 1])); i += 2
+                elif cmd == "C":
+                    for k in range(3): xs.append(float(tok[i + 2 * k])); ys.append(float(tok[i + 2 * k + 1]))
+                    i += 6
+                elif cmd == "H": xs.append(float(tok[i])); i += 1
+                elif cmd == "V": ys.append(float(tok[i])); i += 1
+                else: return data
+        if not xs or not ys: return data
+        side = max(max(xs) - min(xs), max(ys) - min(ys))
+        if side <= 0: return data
+        sw = side * ICON_BOLD; box = side * (1 + 2 * ICON_PAD) + sw
+        cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+        vb = 'viewBox="%.2f %.2f %.2f %.2f"' % (cx - box / 2, cy - box / 2, box, box)
+        head, rest = t.split("<svg", 1); tag, body = rest.split(">", 1)
+        tag = re.sub(r'\s(viewBox|width|height)="[^"]*"', "", tag)
+        body = re.sub(r"<path\b", '<path stroke="currentColor" stroke-width="%.2f" stroke-linejoin="round"' % sw, body)
+        return (head + "<svg " + vb + tag + ">" + body).encode("utf-8")
+    except Exception:
+        return data
+
 def read_icon(name):
     """An icon from MusicApp/app/icons (packed into the APK). The name is matched loosely (capitals, - and _ do not matter).
     If several files match (rename.svg and Rename.svg): the one with a capital letter wins (your own icons), then .svg before .png before .webp."""
@@ -1719,7 +1758,9 @@ def read_icon(name):
         rank = {e: k for k, (e, _) in enumerate(ICON_TYPES)}
         best = sorted(files, key=lambda f: (not any(c.isupper() for c in f), rank.get(f.rsplit(".", 1)[-1].lower(), 9), f))[0]
         data = _asset_bytes(best)
-        if data is not None: return data, dict(ICON_TYPES)[best.rsplit(".", 1)[-1].lower()]
+        if data is not None:
+            ext = best.rsplit(".", 1)[-1].lower()
+            return (_tidy_svg(data) if ext == "svg" else data), dict(ICON_TYPES)[ext]
     return None, None
 
 # ---------------------------------------------------------------- app updates (from the GitHub repository)
@@ -2161,7 +2202,7 @@ $('srI').innerHTML=ic('search',18);$('sbI').innerHTML=ic('sort',16);$('fup').inn
 const NM=["Date added","A–Z, then Α–Ω","Α–Ω, then A–Z"],F=[["Artist","a"],["Album","al"],["Album artist","aa"],["Genre","g"],["Length","len"],["Year","y"],["Track","tr"]],RO={len:1,f:1,p:1,sz:1,aa:1};
 const FM={MP3:'audio/mpeg',M4A:'audio/mp4',FLAC:'audio/flac',WAV:'audio/wav',OGG:'audio/ogg',AAC:'audio/aac',MP4:'video/mp4',MKV:'video/x-matroska'};
 /* the second word of each line is the icon file (in MusicApp/app/icons) that menu item uses; capitals, - and _ do not matter */
-const OPT=[["Quick rename","Rename"],["Add new artist","add-artist"],["Add songs to artist","Add_to_artist"],["Add entire albums to artist","Album_View_1"],["Create new album","Add_album"],["Edit album","Rename"],["Add songs to this artist","Add_to_artist"],["Export song names","music"],["Create new playlist","Create_Playlist"],["Edit playlist","Rename"],["Import playlist","Import_Playlist"],["Export playlist","Export_Playlist"],["Merge artists","Merge_Artists"],["Missing songs by artist","Missing_Artist"],["Update albums","Update_Albums"],["Undo","undo"]];
+const OPT=[["Quick rename","Rename"],["Add new artist","add-artist"],["Add songs to artist","Add_to_artist"],["Add entire albums to artist","view-list-as-albums"],["Create new album","Add_album"],["Edit album","Rename"],["Add songs to this artist","Add_to_artist"],["Export song names","music"],["Create new playlist","Create_Playlist"],["Edit playlist","Rename"],["Import playlist","Import_Playlist"],["Export playlist","Export_Playlist"],["Merge artists","Merge_Artists"],["Missing songs by artist","Missing_Artist"],["Update albums","Update_Albums"],["Undo","undo"]];
 const SHOW=[[0,2,1,4,8,13,15],[1,2,12,13,15],[4,14,15],[1],[6,12,13],[2,4,8],[8,10,11,15]];
 let D=[],ST={types:[],all:[],scan:'',dest:'',folders:[],active:[]},m=0,tab=0,cur=-1,pend={},page=null,q='',msOn=false,msel=new Set(),ps=new Set(),kid=0,vf=0,SK=[],artV=Date.now();
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),get=(i,f)=>(i===cur&&f in pend)?pend[f]:D[i][f];
@@ -2190,7 +2231,7 @@ let DYM=[];const fz=(a,s)=>{if(!s)return[];const k=skel(s);return k.length>=3?a.
 function ord(a,mm){if(!mm)return a;const L=a.filter(x=>!gr(x)).sort((x,y)=>x.t.localeCompare(y.t,'en',{sensitivity:'base'})),G=a.filter(gr).sort((x,y)=>x.t.localeCompare(y.t,'el',{sensitivity:'base'})),g=L.length&&G.length?[{gap:1}]:[];return mm==1?[...L,...g,...G]:[...G,...g,...L]}
 function items(){let a;if(tab==0)a=D.map((d,i)=>({t:d.t,i})).filter(x=>!D[x.i].rn);else if(tab==1)a=artists();else if(tab==4)a=plRows();else a=albs().map(o=>({t:o.n,s:o.s,p:o.p}));DYM=q?ord(fz(a,q),m):[];return ord(flt(a,q),m)}
 let ALBV=false;try{ALBV=localStorage.getItem('albview')=='1'}catch(e){}
-function render(){$('plv').style.display=tab==2?'flex':'none';$('plv').innerHTML=ic('view-list-as-albums',16);$('plv').style.background=ALBV?'var(--highlight)':'';$('fc').style.display=vf?'':'none';$('fc').innerHTML=esc((ST.dest||'').split('/').pop())+' '+ic('x',12,'currentColor');if(tab==5){renderDl();return}if(tab==3){renderSet();rs0();return}const a=items();const rowX=x=>x.gap?'<div style="height:120px"></div>':tab==0?rowH(x.i):'<div class="r" data-n="'+encodeURIComponent(x.t)+'">'+tl(0,x.p)+'<div style="min-width:0"><div class="t '+(tab==1?'f-artist':'f-album')+(tab==2?' wrap':'')+'">'+esc(x.t)+'</div><div class="s">'+esc(x.s)+'</div></div></div>',rowA=x=>{if(x.gap)return rowX(x);const L=D.map((d,i)=>i).filter(i=>!D[i].rn&&D[i].al===x.t).sort((p,q)=>(parseInt(D[p].tr)||999)-(parseInt(D[q].tr)||999));return'<div class="ab2"><div class="r" data-n="'+encodeURIComponent(x.t)+'" style="flex-direction:column;align-items:center;justify-content:center;gap:0;padding:12px 10px"><div class="art xl">'+ic('music',36)+img(x.p)+'</div><div class="an" style="padding:8px 0 0;font-size:18px;text-align:center">'+esc(x.t)+'</div><div class="aa" style="margin:2px 0 0;font-size:12px;text-align:center">'+esc(x.s)+'</div></div>'+L.map(i=>'<div class="tk"><div class="nm" style="width:34px">'+(parseInt(D[i].tr)||'')+'</div><div style="flex:1;min-width:0"><div class="t" style="font-size:16px">'+esc(baseT(D[i].t))+'</div></div></div>').join('')+'</div><div style="height:22px"></div>'},dy=DYM.filter(x=>!x.gap);
+function render(){$('plv').style.display=tab==2?'flex':'none';$('plv').innerHTML=ic(ALBV?'Album_View_2':'Album_View_1',18);$('plv').style.background=ALBV?'var(--highlight)':'';$('fc').style.display=vf?'':'none';$('fc').innerHTML=esc((ST.dest||'').split('/').pop())+' '+ic('x',12,'currentColor');if(tab==5){renderDl();return}if(tab==3){renderSet();rs0();return}const a=items();const rowX=x=>x.gap?'<div style="height:120px"></div>':tab==0?rowH(x.i):'<div class="r" data-n="'+encodeURIComponent(x.t)+'">'+tl(0,x.p)+'<div style="min-width:0"><div class="t '+(tab==1?'f-artist':'f-album')+(tab==2?' wrap':'')+'">'+esc(x.t)+'</div><div class="s">'+esc(x.s)+'</div></div></div>',rowA=x=>{if(x.gap)return rowX(x);const L=D.map((d,i)=>i).filter(i=>!D[i].rn&&D[i].al===x.t).sort((p,q)=>(parseInt(D[p].tr)||999)-(parseInt(D[q].tr)||999));return'<div class="ab2"><div class="r" data-n="'+encodeURIComponent(x.t)+'" style="flex-direction:column;align-items:center;justify-content:center;gap:0;padding:12px 10px"><div class="art xl">'+ic('music',36)+img(x.p)+'</div><div class="an" style="padding:8px 0 0;font-size:18px;text-align:center">'+esc(x.t)+'</div><div class="aa" style="margin:2px 0 0;font-size:12px;text-align:center">'+esc(x.s)+'</div></div>'+L.map(i=>'<div class="tk"><div class="nm" style="width:34px">'+(parseInt(D[i].tr)||'')+'</div><div style="flex:1;min-width:0"><div class="t" style="font-size:16px">'+esc(baseT(D[i].t))+'</div></div></div>').join('')+'</div><div style="height:22px"></div>'},dy=DYM.filter(x=>!x.gap);
 ls.innerHTML=(tab==4&&SYN?SYNB:'')+(ghostMax?a.slice(0,ghostMax):a).map(tab==2&&ALBV?rowA:rowX).join('')+(dy.length?'<div id="dym">'+(a.length?'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>':'')+'<div style="color:var(--muted);font-size:13px;padding:0 6px 8px">Did you mean this?</div>'+dy.map(rowX).join('')+'</div>':'')+(a.length||dy.length?'':q?'<div style="padding:30px 12px;color:var(--muted);font-size:14px">No results</div>':tab==4?PLEMPTY:'<div style="padding:30px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs found in<br>'+esc(vf?ST.dest:ST.scan)+'<br><br>Pull down to refresh, or choose another folder in Settings.</div>');$('cnt').textContent=msOn?msel.size+(msel.size==1?' song selected':' songs selected'):a.filter(x=>!x.gap).length+[' songs',' artists',' albums','',' playlists'][tab];$('sl').textContent=NM[m];lmap=null;rs0();ftPos()}
 const srow=(n,nm)=>'<div class="sw" data-w="'+n+'">'+ic('folder',22)+'<div style="min-width:0"><div>'+nm+'</div><div class="s" style="word-break:break-all">'+esc(ST[n])+'</div></div></div>';
 function renderSet(){const st=ls.scrollTop;ls.innerHTML='<div style="padding:4px 8px 0">'+THEME.html()+'<div class="sh" style="margin-top:30px">Songs and folders</div><div class="s" style="margin:0 0 10px">Folders with songs</div><div class="grid">'+(ST.folders||[]).map(p=>{const on=(ST.active||[]).includes(p);return'<div class="gt'+(on?' on':'')+'" data-fp="'+esc(p)+'"><span class="gx" data-rm="'+esc(p)+'">'+ic('x',12,'currentColor')+'</span><div class="gtn">'+esc(p.split('/').pop()||p)+'</div><div class="gts">'+esc(p.replace('/storage/emulated/0','Internal storage'))+'</div>'+(on?'<div class="gck">'+ic('check',16)+'</div>':'')+'</div>'}).join('')+'<div class="gt add" data-add="1">'+ic('plus',22)+'<span style="margin-left:6px">Add folder</span></div></div><div class="nt">Tap folders to choose which ones are shown. Songs from all the selected folders appear together.</div><div class="sh" style="margin-top:30px">Renaming</div><button class="bt" id="rnset" style="width:100%;flex:none;padding:12px 0">After renaming</button><div class="nt">Choose whether renamed songs are moved to a dedicated folder.</div><div class="sh" style="margin-top:30px">More</div><button class="bt" id="adv" style="width:100%;flex:none;padding:12px 0">Advanced settings</button><div class="nt">Music and playlist folders, song file types, online services and updates.</div><div style="height:60px"></div></div>';ls.scrollTop=st;ftPos()}
@@ -2361,7 +2402,7 @@ $('tb').onclick=e=>{const s=e.target.closest('span');if(!s)return;pagerGo(+s.dat
 $('sb').onclick=()=>{m=(m+1)%3;render()};
 $('plv').onclick=()=>{ALBV=!ALBV;try{localStorage.setItem('albview',ALBV?'1':'0')}catch(e){}render()};
 $('fc').onclick=async()=>{vf=0;await load();toast('Showing the scan folder')};
-fab.onclick=()=>{const k0=page&&page.k;if(k0=='al'){openEd(page.n);return}if(k0=='pl'){openPlEd(page.n);return}if(mn.style.display=='block'){mn.style.display='none';return}const k=k0=='pa'?3:k0=='ar'?4:msOn?5:tab==4?6:tab;mn.style.bottom=(msOn&&!page?144:84)+'px';mn.innerHTML=SHOW[k].map(i=>'<div class="mi" data-i="'+i+'">'+ic(OPT[i][1],20)+OPT[i][0]+'</div>').join('');mn.style.display='block'};
+fab.onclick=()=>{const k0=page&&page.k;if(k0=='al'){openEd(page.n);return}if(k0=='pl'){openPlEd(page.n);return}if(mn.style.display=='block'){mn.style.display='none';return}const k=k0=='pa'?3:k0=='ar'?4:msOn?5:tab==4?6:tab;mn.style.bottom=(msOn&&!page?144:84)+'px';mn.innerHTML=SHOW[k].map(i=>'<div class="mi" data-i="'+i+'">'+ic(OPT[i][1],24)+OPT[i][0]+'</div>').join('');mn.style.display='block'};
 mn.onclick=e=>{const o=e.target.closest('.mi');if(!o)return;qoUntil=Date.now()+2500;mn.style.display='none';const i=+o.dataset.i;if(i==0)quick();else if(i==1)addArtist();else if(i==2){if(msOn)go({k:'pa',src:{sel:new Set(msel),selA:new Set()}});else go(np({k:'pk',mode:'songs'}))}else if(i==3)go(np({k:'pk',mode:'albums',sub:1}));else if(i==4){if(msOn)newAlbum();else autoOrManual()}else if(i==5)go({k:'el'});else if(i==6)go(np({k:'pk',mode:'to',target:page.n}));else if(i==7)exportNames();else if(i==8){if(msOn)plAsk(n=>{const sl=[...msel];exitMs();openNewPl(n,sl)});else createPl()}else if(i==9)editPlPick();else if(i==10)importPl();else if(i==11)exportPlPick();else if(i==12)mergeArtists();else if(i==13)mergeArtists('miss');else if(i==14)updList();else if(i==15)undoLast()};
 const baseT=t=>{t=String(t||'');const i=t.lastIndexOf(' - ');return(i>0?t.slice(0,i):t).replace(/\(.*?\)|\[.*?\]/g,'').trim()};
 const sameT=(a,b)=>{const x=skel(baseT(a)),y=skel(baseT(b));return !!x&&!!y&&(x==y||(x.length>=6&&y.length>=6&&(x.includes(y)||y.includes(x))))};
