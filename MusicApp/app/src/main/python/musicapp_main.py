@@ -2156,7 +2156,9 @@ function openGoogle(query) {
         try { Android.openUrl(SITE); } catch (e2) { window.open(SITE, '_blank'); }
     }
 }
-const ic=(n,s,c)=>'<span class="ico" style="width:'+(s||20)+'px;height:'+(s||20)+'px;'+(c?'background-color:'+c+';':'')+'-webkit-mask-image:url(/icons/'+n+');mask-image:url(/icons/'+n+')" aria-hidden="true"></span>',CHK=ic('check',13,'var(--on-accent)');
+const ICD={};
+function icLoad(n){if(n in ICD)return;ICD[n]=null;fetch('/icons/'+n).then(r=>r.ok?r.blob():null).then(b=>{if(!b)return;const f=new FileReader();f.onload=()=>{ICD[n]=f.result};f.readAsDataURL(b)}).catch(()=>{})}
+const ic=(n,s,c)=>{icLoad(n);const u=ICD[n]?ICD[n]:'/icons/'+n,q='url(\''+u+'\')';return '<span class="ico" style="width:'+(s||20)+'px;height:'+(s||20)+'px;'+(c?'background-color:'+c+';':'')+'-webkit-mask-image:'+q+';mask-image:'+q+'" aria-hidden="true"></span>'},CHK=ic('check',13,'var(--on-accent)');
 const $=id=>document.getElementById(id);let ls=$('ls'),ghostMax=0,qoUntil=0;const pn=$('pn'),pg=$('pg'),md=$('md'),cd=$('cd'),mn=$('mn'),bar=$('bar'),rb=$('rb'),xb=$('xb'),fab=$('fab'),mb=$('mb');
 const api=(u,b)=>fetch(u,b?{method:'POST',body:JSON.stringify(b)}:{}).then(r=>r.json()).then(j=>{if(j&&j.trace&&window.__crash)window.__crash(j.error+'\n'+j.trace);return j}).catch(e=>({error:'The app could not reach its server: '+e}));
 $('srI').innerHTML=ic('search',18);$('sbI').innerHTML=ic('sort',16);$('fup').innerHTML=ic('go-back',26);
@@ -2164,6 +2166,7 @@ const NM=["Date added","A–Z, then Α–Ω","Α–Ω, then A–Z"],F=[["Artist"
 const FM={MP3:'audio/mpeg',M4A:'audio/mp4',FLAC:'audio/flac',WAV:'audio/wav',OGG:'audio/ogg',AAC:'audio/aac',MP4:'video/mp4',MKV:'video/x-matroska'};
 /* the second word of each line is the icon file (in MusicApp/app/icons) that menu item uses; capitals, - and _ do not matter */
 const OPT=[["Quick rename","Rename"],["Add new artist","add-artist"],["Add songs to artist","Add_to_artist"],["Add entire albums to artist","view-list-as-albums"],["Create new album","Add_album"],["Edit album","Rename"],["Add songs to this artist","Add_to_artist"],["Export song names","music"],["Create new playlist","Create_Playlist"],["Edit playlist","Rename"],["Import playlist","Import_Playlist"],["Export playlist","Export_Playlist"],["Merge artists","Merge_Artists"],["Missing songs by artist","Missing_Artist"],["Update albums","Update_Albums"],["Undo","undo"]];
+OPT.forEach(o=>icLoad(o[1]));['Album_View_1','Album_View_2','check','refresh','music','undo'].forEach(icLoad);
 const SHOW=[[0,2,1,4,8,13,15],[1,2,12,13,15],[4,14,15],[1],[6,12,13],[2,4,8],[8,10,11,15]];
 let D=[],ST={types:[],all:[],scan:'',dest:'',folders:[],active:[]},m=0,tab=0,cur=-1,pend={},page=null,q='',msOn=false,msel=new Set(),ps=new Set(),kid=0,vf=0,SK=[],artV=Date.now();
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),get=(i,f)=>(i===cur&&f in pend)?pend[f]:D[i][f];
@@ -2544,13 +2547,14 @@ ls.addEventListener('scroll',()=>{if(ixOn&&!drag)ixKeep();if(!ftPos()||drag)retu
 const TB=(k,d)=>{const a=window.ANIM&&ANIM.topbar;return a&&a[k]!=null?a[k]:d};
 const animOn=()=>{try{return THEME.anim()}catch(e){return true}};
 const tp=$('top'),root=document.documentElement;
-let H=0,off=0,last=0,touching=false,snapping=false,tm=0,sn=0;
+let barAnim=false,H=0,off=0,last=0,touching=false,snapping=false,tm=0,sn=0;
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const measure=()=>{let h=0;for(const c of hw.children){const cs=getComputedStyle(c);if(cs.display==='none')continue;h+=c.offsetHeight+(parseFloat(cs.marginTop)||0)+(parseFloat(cs.marginBottom)||0)}return Math.ceil(h)};
 function apply(o){off=clamp(o,0,H);hw.style.maxHeight=(H-off)+'px';hw.style.opacity=H?clamp(1.5*(1-off/H),0,1):1;
   const tr=off?'translate3d(0,'+(-off)+'px,0)':'';for(const c of hw.children)c.style.transform=tr;
   /* the theme gives the bar a minimum height (a part of the screen); it shrinks together with the bar */
   const noSearch=$('sr0').style.display==='none';
+  if(barAnim)return;
   tp.style.minHeight=(H&&!root.hasAttribute('data-compact'))?(noSearch?'0px':'calc(var(--top-size,20) * 1% * '+(1-off/H).toFixed(4)+')'):''}
 function size(){const n=measure();if(n>20&&n!==H){H=n;apply(off)}else if(H===0&&n>0){H=n;apply(0)}}
 function snapTo(target){clearTimeout(tm);if(Math.abs(off-target)<.5){apply(target);return}
@@ -2563,9 +2567,16 @@ size();addEventListener('load',size);addEventListener('resize',size);
 if(window.ResizeObserver){const ro=new ResizeObserver(size);[...hw.children].forEach(c=>ro.observe(c))}
 if(document.fonts&&document.fonts.ready)document.fonts.ready.then(size);
 last=ls.scrollTop;
+let topH=tp.offsetHeight;if(window.ResizeObserver)new ResizeObserver(()=>{if(!tp.style.height)topH=tp.offsetHeight}).observe(tp);
 new MutationObserver(()=>{if(off){snapTo(0);return}
-  /* switching to a tab with / without a search bar: the bar grows or shrinks smoothly, the titles do not move */
-  clearTimeout(sn);tp.style.setProperty('--hw-snap','250ms');tp.classList.add('snap');apply(0);sn=setTimeout(()=>tp.classList.remove('snap'),290)}).observe(ls,{attributes:true,attributeFilter:['data-tab']});
+  /* switching to a tab with / without a search bar: the whole bar slowly grows or shrinks (the titles stay where they are), the search bar fades in */
+  const h0=topH;barAnim=false;clearTimeout(sn);tp.classList.remove('snap');tp.style.transition='none';tp.style.height='';apply(0);
+  const h1=tp.offsetHeight,ms=TB('tabBarMs',380);
+  if(!animOn()||root.hasAttribute('data-compact')||Math.abs(h1-h0)<3){tp.style.transition='';return}
+  barAnim=true;tp.style.minHeight='0px';tp.style.height=h0+'px';tp.style.overflow='hidden';void tp.offsetHeight;
+  tp.style.transition='height '+ms+'ms cubic-bezier(.33,.0,.2,1)';tp.style.height=h1+'px';
+  if(h1>h0)for(const e of [$('srt'),$('sr0')]){e.classList.remove('sfade');void e.offsetWidth;e.classList.add('sfade')}
+  sn=setTimeout(()=>{barAnim=false;tp.style.transition='none';tp.style.height='';tp.style.overflow='';apply(0);topH=tp.offsetHeight;void tp.offsetHeight;tp.style.transition=''},ms+40)}).observe(ls,{attributes:true,attributeFilter:['data-tab']});
 ls.addEventListener('touchstart',()=>{touching=true;clearTimeout(tm);grab()},{passive:true});
 const end=()=>{touching=false;clearTimeout(tm);tm=setTimeout(settle,TB('settleMs',110))};
 ls.addEventListener('touchend',end,{passive:true});ls.addEventListener('touchcancel',end,{passive:true});
