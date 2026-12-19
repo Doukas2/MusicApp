@@ -1104,11 +1104,35 @@ def _cl_mod():
     return _CLM[0]
 
 def web_resolve(fname):
-    """For a file the cleaner could not place: which part of the name is a real artist? Returns {title, artists, year} or None."""
+    """For a file the cleaner could not place: which part of the name is a real artist? Returns {title, artists, year} or None.
+    Works with "Artist - Title", "Title - Artist" and names without a dash ("Artist Title", "Title Artist")."""
     stem = os.path.splitext(fname)[0]
     s0 = _cl_mod().clean(stem)[0] if _cl_mod() else stem
     parts = [p.strip() for p in s0.split(" - ") if p.strip()][:4]
-    if len(parts) < 2: return None
+    if len(parts) >= 2:
+        r = _web_parts(parts)
+        if r: return r
+    words = (parts[0] if len(parts) == 1 else s0).split()
+    for n in (3, 2, 1):                                  # no dash: the artist is the first or the last words
+        if len(words) <= n: continue
+        for pp in ([" ".join(words[:n]), " ".join(words[n:])], [" ".join(words[:-n]), " ".join(words[-n:])]):
+            r = _web_parts(pp, loose=True)
+            if r: return r
+    return None
+
+def _greek_title(dz, title):
+    """The song is written in Greeklish but the artist is Greek: take the Greek spelling from the artist's songs online (never a translation)."""
+    if _GR.search(title) or not dz: return title
+    key = wkey(title); best, br = None, 0.0
+    cands = [x.get("title", "") for x in ((dz_get("artist/%d/top" % dz["id"], {"limit": 100}) or {}).get("data") or [])]
+    cands += [x.get("title", "") for x in ((dz_get("search/track", {"q": 'artist:"%s"' % dz["name"], "limit": 100}) or {}).get("data") or [])]
+    for c in cands:
+        if not _GR.search(c): continue
+        r = difflib.SequenceMatcher(None, key, wkey(c)).ratio()
+        if r > br: best, br = c, r
+    return best if best and br >= 0.78 else title
+
+def _web_parts(parts, loose=False):
     feats, plain = [], []
     for p in parts:
         m = _FEAT.search(p)
@@ -1116,13 +1140,18 @@ def web_resolve(fname):
         plain.append(p)
     for ai in range(len(plain)):
         a = plain[ai]
+        if not a: continue
         dz = dz_find(a)
-        if not dz or wkey(dz["name"]) != wkey(a): continue
-        rest = [plain[j] for j in range(len(plain)) if j != ai]
+        ok = bool(dz) and (wkey(dz["name"]) == wkey(a) or (loose and len(a.split()) == 1 and len(a) > 3 and difflib.SequenceMatcher(None, wkey(dz["name"]), wkey(a)).ratio() >= 0.84))
+        if not ok: continue
+        rest = [plain[j] for j in range(len(plain)) if j != ai and plain[j]]
+        if not rest: continue
         title = rest[0]
         for cand in rest:                      # the part that really is a song by this artist wins
             r = dz_get("search/track", {"q": 'artist:"%s" track:"%s"' % (dz["name"], cand.replace('"', "")), "limit": 3}) or {}
             if any(difflib.SequenceMatcher(None, wkey(t.get("title", "")), wkey(cand)).ratio() >= 0.8 for t in (r.get("data") or [])): title = cand; break
+        gr_artist = _GR.search(a) or _GR.search(dz["name"])
+        if gr_artist: title = _greek_title(dz, title)
         artists = [a if _GR.search(a) else dz["name"]] + [f for f in feats if wkey(f) != wkey(a)]
         year = ""
         try:
@@ -2123,7 +2152,7 @@ html,body{margin:0;height:100%;background:var(--background)}
 .tk2{position:absolute;color:#fff;z-index:1;display:flex}
 .art.big{width:64px;height:64px;border-radius:14px}
 .t{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.s{font-size:13px;color:var(--muted)}
-.wsb{font-family:inherit;color:var(--text,#fff);position:fixed;left:14px;right:14px;bottom:calc(92px + env(safe-area-inset-bottom));z-index:30;background:var(--card,#262b40);border:1px solid var(--border,#3a3f55);border-radius:14px;padding:11px 14px 12px;box-shadow:0 6px 24px rgba(0,0,0,.35);display:none}
+.wsb,#snk{font-family:Roboto,"Segoe UI",system-ui,sans-serif}.wsb{color:var(--text,#fff);position:fixed;left:14px;right:14px;bottom:calc(92px + env(safe-area-inset-bottom));z-index:30;background:var(--card,#262b40);border:1px solid var(--border,#3a3f55);border-radius:14px;padding:11px 14px 12px;box-shadow:0 6px 24px rgba(0,0,0,.35);display:none}
 .wsb .wt{display:flex;justify-content:space-between;font-size:13px;gap:10px}.wsb .wt span:last-child{color:var(--muted)}
 .wsb .wl{height:6px;background:var(--border,#3a3f55);border-radius:3px;margin-top:8px;overflow:hidden}.wsb .wl i{display:block;height:100%;width:0;background:var(--accent);border-radius:3px;transition:width .7s ease-out}
 .fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:3;cursor:pointer}
@@ -2463,8 +2492,22 @@ function artEdit(v){const nv=v.trim(),B=(artBase&&artBase.cur===cur?artBase:(()=
 if(!nv)L=b.slice(1);else{const j=b.findIndex((x,k)=>k>0&&nz(x)==nz(nv));if(j>0){L=b.slice();L[0]=b[j];L[j]=b[0]}else{L=b.slice();if(L.length)L[0]=nv;else L=[nv]}}
 setF('t',B.head+(L.length?' - '+L.join(', '):''));setF('a',L[0]||'')}
 function fixArt(){const t=get(cur,'t'),i=t.lastIndexOf(' - ');if('a' in pend&&pend.a===''&&i>0){const f=t.slice(i+3).split(', ')[0].trim();if(f)setF('a',f)}}
+/* ===== linked artists: change a spelling once, every song in the renaming list that has the old one follows ===== */
+const LNK=(()=>{try{return JSON.parse(localStorage.getItem('retag_link')||'{}')}catch(e){return{}}})();
+const lnkSave=()=>{try{localStorage.setItem('retag_link',JSON.stringify(LNK))}catch(e){}};
+function tparts(t){t=String(t||'');const i=t.lastIndexOf(' - ');return i>0?{head:t.slice(0,i),list:t.slice(i+3).split(', ').map(x=>x.trim()).filter(Boolean)}:{head:t,list:[]}}
+function relinkOne(d,map){const P=tparts(d.t);let hit=false;const L=[];P.list.forEach(x=>{const to=map(x);if(to&&nz(to)!==nz(x)||(to&&to!==x)){hit=true;if(!L.some(y=>nz(y)==nz(to)))L.push(to)}else if(!L.some(y=>nz(y)==nz(x)))L.push(x)});
+ const na=map(d.a||'');const aHit=!!na&&na!==d.a;if(!hit&&!aHit)return null;const was={t:d.t,a:d.a,ed:d.ed?{...d.ed}:undefined};
+ if(hit){d.t=P.head+' - '+L.join(', ');d.a=L[0]||d.a}else d.a=na;d.ed={...(d.ed||{}),t:d.t,a:d.a};return{d,was}}
+function relink(o,n,skip){const ko=nz(o),ch=[];D.forEach(d=>{if(!d.rn||d.rv||d===skip)return;const r=relinkOne(d,x=>nz(x)==ko?n:null);if(r)ch.push(r)});return ch}
+function lnkApply(d){if(!d||!d.rn||!Object.keys(LNK).length)return;relinkOne(d,x=>LNK[nz(x)]||null)}
+function snack(text,undo){let e=$('snk');if(e)e.remove();e=document.createElement('div');e.id='snk';e.style.cssText='position:fixed;left:14px;right:14px;bottom:calc(24px + env(safe-area-inset-bottom));z-index:60;background:var(--card,#262b40);border:1px solid var(--border,#3a3f55);border-radius:14px;padding:12px 14px;display:flex;align-items:center;gap:12px;box-shadow:0 6px 24px rgba(0,0,0,.4);font-size:14px';
+ e.innerHTML='<span style="flex:1;line-height:1.35">'+esc(text)+'</span><button class="bc" style="flex:none;padding:8px 16px">Undo</button>';document.body.appendChild(e);const t=setTimeout(()=>e.remove(),9000);e.querySelector('button').onclick=()=>{clearTimeout(t);e.remove();undo()}}
+function linkDone(o,n,ch){LNK[nz(o)]=n;lnkSave();if(!ch.length)return;if(page&&page.k=='rn')rp();
+ snack(ch.length+(ch.length==1?' other song now uses':' other songs now use')+' "'+n+'" instead of "'+o+'"',()=>{ch.forEach(c=>{c.d.t=c.was.t;c.d.a=c.was.a;if(c.was.ed)c.d.ed=c.was.ed;else delete c.d.ed});delete LNK[nz(o)];lnkSave();if(page&&page.k=='rn')rp();toast('Undone')})}
+function allArtistNames(){const M=new Map(),add=x=>{x=String(x||'').trim();const k=nz(x);if(k&&x!=='Unknown'&&!M.has(k))M.set(k,x)};artists().forEach(a=>add(a.t));Object.values(LNK).forEach(add);D.forEach(d=>{tparts(d.t).list.forEach(add);if(d.rn)add(d.a)});return[...M.values()]}
 function hideSug(){const x=$('sug');if(x)x.remove()}
-function showSug(el,v){hideSug();const q=v.trim();if(!q)return;const A=artists().filter(x=>x.t!=='Unknown').map(x=>({t:x.t})),a=flt(A,q).concat(fz(A,q)).filter(x=>nz(x.t)!==nz(q)).sort((x,y)=>(nz(y.t).startsWith(nz(q))?1:0)-(nz(x.t).startsWith(nz(q))?1:0)).slice(0,40);if(!a.length)return;const d=document.createElement('div');d.className='sug';d.id='sug';d.innerHTML=a.map(x=>'<div data-sg="'+encodeURIComponent(x.t)+'">'+esc(x.t)+'</div>').join('');el.insertAdjacentElement('afterend',d);d.onmousedown=ev=>ev.preventDefault();['touchstart','touchmove','pointerdown','pointermove'].forEach(k=>d.addEventListener(k,ev=>ev.stopPropagation(),{passive:true}));
+function showSug(el,v){hideSug();const q=v.trim();if(!q)return;const A=allArtistNames().map(t=>({t})),a=flt(A,q).concat(fz(A,q)).filter(x=>nz(x.t)!==nz(q)).sort((x,y)=>(nz(y.t).startsWith(nz(q))?1:0)-(nz(x.t).startsWith(nz(q))?1:0)).slice(0,40);if(!a.length)return;const d=document.createElement('div');d.className='sug';d.id='sug';d.innerHTML=a.map(x=>'<div data-sg="'+encodeURIComponent(x.t)+'">'+esc(x.t)+'</div>').join('');el.insertAdjacentElement('afterend',d);d.onmousedown=ev=>ev.preventDefault();['touchstart','touchmove','pointerdown','pointermove'].forEach(k=>d.addEventListener(k,ev=>ev.stopPropagation(),{passive:true}));
  d.onclick=ev=>{const t=ev.target.closest('[data-sg]');if(!t)return;const n=decodeURIComponent(t.dataset.sg);el.textContent=n;artEdit(n);hideSug();sync()}}
 pn.oninput=e=>{const f=e.target.dataset.f;if(!f)return;let v=e.target.textContent;if(f=='tr'||f=='y'){const nv=v.replace(/\D/g,'').slice(0,4);if(nv!==v){e.target.textContent=nv;v=nv}}
 if(f=='a'){setF('a',v);artEdit(v);showSug(e.target,v);sync();return}
@@ -2472,9 +2515,9 @@ setF(f,v);const d=D[cur];
 if(f=='t'){const i=v.lastIndexOf(' - ');if(i>0){const first=v.slice(i+3).split(', ')[0].trim();if(first)setF('a',first)}}
 sync()};
 pn.addEventListener('focusout',e=>{if(e.target.dataset&&e.target.dataset.f=='a'){setTimeout(hideSug,150);artBase=null;fixArt();const el=e.target;el.textContent=get(cur,'a');sync()}});
-document.addEventListener('click',e=>{if(!open())return;const t=e.target;if(pn.contains(t)||bar.contains(t)||md.contains(t)||$('fp').contains(t)||(t.closest&&t.closest('.tt2,.r[data-i],.tk[data-i]')))return;e.stopPropagation();e.preventDefault();closeP()},true);
+document.addEventListener('click',e=>{if(!open())return;const t=e.target;if(pn.contains(t)||bar.contains(t)||md.contains(t)||$('fp').contains(t)||(t.closest&&t.closest('.tt2,.r[data-i],.tk[data-i],#snk')))return;e.stopPropagation();e.preventDefault();closeP()},true);
 pn.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();e.target.blur()}};
-$('bsv').onclick=async()=>{const d=D[cur],oldAl=d.al,L=[d];fixArt();const chg={...pend};delete d.dr;Object.assign(d,pend);if(d.rn){d.ed={...(d.ed||{}),...pend}}else{if(pend.al!==undefined){if(oldAl)D.forEach(x=>{if(!x.rn&&x!==d&&x.al===oldAl){x.al=pend.al;L.push(x)}});else if(pend.al&&pend.a===undefined){const mate=D.find(x=>!x.rn&&x!==d&&x.al===pend.al&&x.a);if(mate&&mate.a!==d.a)setArtist(d,mate.a)}}if(!await persist(L))return;if(page&&page.k=='rn'&&page.rt==1&&Object.keys(chg).length){await toRenamed(d,chg);return}}pend={};sync();plSyncRows();const i=cur;cur=-1;openP(i);chkSync();if(page&&page.k=='rn')rp();toast('Saved')};
+$('bsv').onclick=async()=>{const d=D[cur],oldAl=d.al,oldA=d.a,L=[d];fixArt();const chg={...pend};delete d.dr;Object.assign(d,pend);let lkO=null,lkCh=[];if(chg.a!==undefined&&oldA&&oldA!=='Unknown'&&nz(oldA)!==nz(d.a||'')){lkO=oldA;lkCh=relink(oldA,d.a,d)}if(d.rn){d.ed={...(d.ed||{}),...pend}}else{if(pend.al!==undefined){if(oldAl)D.forEach(x=>{if(!x.rn&&x!==d&&x.al===oldAl){x.al=pend.al;L.push(x)}});else if(pend.al&&pend.a===undefined){const mate=D.find(x=>!x.rn&&x!==d&&x.al===pend.al&&x.a);if(mate&&mate.a!==d.a)setArtist(d,mate.a)}}if(!await persist(L))return;if(page&&page.k=='rn'&&page.rt==1&&Object.keys(chg).length){await toRenamed(d,chg);return}}pend={};sync();plSyncRows();const i=cur;cur=-1;openP(i);chkSync();if(page&&page.k=='rn')rp();if(lkO)linkDone(lkO,d.a,lkCh);else toast('Saved')};
 async function toRenamed(d,chg){const base=d.p.split('/').pop(),ex0=(base.match(/\.[^.]+$/)||[''])[0],nm=String(d.t||'').replace(/[\\\/:*?"<>|]/g,'').trim(),nw=(nm||stem(base))+ex0;
  const r=await api('/api/mark',{path:d.p,state:'1'});if(r&&r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}
  d.ma='1';page.rev=(page.rev||[]).filter(x=>x.path!==d.p);
@@ -2607,6 +2650,7 @@ if(i>0){const tr=t.slice(i+3).split(', ').map(x=>x.trim()).filter(Boolean),out=[
 if(!hit&&S.has(nz(d.a||''))){setArtist(d,name);hit=1}
 if(hit)L.push(d)});
 if(!L.length){toast('No songs to change');return}
+{let lc=[];[...sel].forEach(o=>{if(nz(o)!==nz(name)){lc=lc.concat(relink(o,name));LNK[nz(o)]=name}});lnkSave();if(lc.length)snack(lc.length+(lc.length==1?' song in the renaming list now uses':' songs in the renaming list now use')+' "'+name+'"',()=>{lc.forEach(c=>{c.d.t=c.was.t;c.d.a=c.was.a;if(c.was.ed)c.d.ed=c.was.ed;else delete c.d.ed});[...sel].forEach(o=>delete LNK[nz(o)]);lnkSave();if(page&&page.k=='rn')rp()})}
 if(!await persist(L))return;const n=L.length;goTab(1);go({k:'ar',n:name});toast(n+(n==1?' song':' songs')+' now '+(n==1?'belongs':'belong')+' to '+name)}
 function addArtist(){const inPa=page&&page.k=='pa';pop('<div style="font-size:18px;font-weight:500">Add new artist</div><div style="font-size:13px;color:var(--muted);margin-top:14px">Artist name</div><input class="in" id="nm" autocomplete="off"><div id="er" style="font-size:13px;color:#ff9a9a;min-height:18px;margin:4px 0 8px"></div><div style="display:flex;gap:10px"><button class="bc" id="ac">Cancel</button><button class="bsv" id="ax">'+(inPa?'Save':'Next')+'</button></div>',()=>{const i=$('nm'),er=$('er');i.focus();i.oninput=()=>er.textContent='';$('ac').onclick=()=>{md.style.display='none'};$('ax').onclick=()=>{const v=i.value.trim();if(!v){er.textContent='Enter an artist name';return}if(D.some(d=>(d.a||'').toLowerCase()==v.toLowerCase())){er.textContent='That artist already exists';return}md.style.display='none';if(inPa)finish(page.src||page.prev,v);else go(np({k:'pk',mode:'new',target:v}))}})}
 function smoothBar(){const t0=performance.now();let v=0,fin=0,stop=0,res=null,last=-1,done=0;
@@ -2628,7 +2672,7 @@ if(r.error)SB.stop();
 if(r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}
 await SB.finish();await new Promise(s=>setTimeout(s,250));if(Q.cancelled)return;
 D=D.filter(d=>!d.rn);D=r.items.map(it=>({t:it.title,a:it.artist,al:it.album||'',g:it.genre||'',y:it.year||'',tr:it.track||'',len:it.len||'',f:FM[it.format]||it.format,sz:it.size||'',p:'',ap:it.src||'',old:stem(it.old),of:it.old,new:it.new,rc:it.recheck?1:0,rn:1})).concat(D);
-md.style.display='none';pend={};sync();pn.style.display='none';cur=-1;page=null;go({k:'rn',rev:r.rev||[],rt:0});render();webStart(r)}
+md.style.display='none';pend={};sync();pn.style.display='none';cur=-1;page=null;D.forEach(lnkApply);go({k:'rn',rev:r.rev||[],rt:0});render();webStart(r)}
 /* ===== step 2 of renaming: the songs it could not place are searched for online in the background ===== */
 const WS={on:false,id:0,since:0,done:0,total:0,found:0,tm:null,el:null};
 function wsBar(){let e=WS.el;if(!e){e=WS.el=document.createElement('div');e.className='wsb';e.innerHTML='<div class="wt"><span id="wst">Searching online for the rest of the songs</span><span id="wsp">0%</span></div><div class="wl"><i id="wsi"></i></div><button class="bc" id="wsk" style="margin-top:10px;width:100%;flex:none;padding:8px">Skip</button>';document.body.appendChild(e);$('wsk').onclick=webSkip}
@@ -2639,7 +2683,7 @@ function mkRn(it){return{t:it.title,a:it.artist,al:it.album||'',g:it.genre||'',y
 async function wsPoll(){if(!WS.on)return;const id=WS.id,r=await api('/api/rename_web_status',{since:WS.since});if(!WS.on||id!==WS.id||!r||r.error)return;
  if(r.id!==undefined&&WS.srv!==undefined&&r.id!==WS.srv)return;
  WS.since=r.n;WS.done=r.done;WS.total=r.total||WS.total;
- if(r.found&&r.found.length){const gone=new Set();r.found.forEach(it=>{D.push(mkRn(it));gone.add(it.src);WS.found++});if(page&&page.k=='rn'){page.rev=(page.rev||[]).filter(x=>!gone.has(x.path))}}
+ if(r.found&&r.found.length){const gone=new Set();r.found.forEach(it=>{const x=mkRn(it);lnkApply(x);D.push(x);gone.add(it.src);WS.found++});if(page&&page.k=='rn'){page.rev=(page.rev||[]).filter(x=>!gone.has(x.path))}}
  if(!r.running){WS.on=false;WS.fin=true;clearInterval(WS.tm);WS.tm=null;if(page&&page.k=='rn')rp();else wsBar();toast(WS.found?WS.found+(WS.found==1?' song':' songs')+' found online':'No more songs found online');setTimeout(()=>{WS.fin=false;wsBar()},4000);return}
  if(page&&page.k=='rn'&&r.found&&r.found.length&&!ps.size&&!open())rp();else wsBar()}
 async function webStart(r){webStop();if(!r||!r.todo||!(r.rev||[]).length)return;const x=await api('/api/rename_web',{rev:r.rev});if(!x||!x.total)return;
