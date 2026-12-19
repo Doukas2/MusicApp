@@ -2560,6 +2560,10 @@ function tparts(t){t=String(t||'');const i=t.lastIndexOf(' - ');return i>0?{head
 function relinkOne(d,map){const P=tparts(d.t);let hit=false;const L=[];P.list.forEach(x=>{const to=map(x);if(to&&nz(to)!==nz(x)||(to&&to!==x)){hit=true;if(!L.some(y=>nz(y)==nz(to)))L.push(to)}else if(!L.some(y=>nz(y)==nz(x)))L.push(x)});
  const na=map(d.a||'');const aHit=!!na&&na!==d.a;if(!hit&&!aHit)return null;const was={t:d.t,a:d.a,ed:d.ed?{...d.ed}:undefined};
  if(hit){d.t=P.head+' - '+L.join(', ');d.a=L[0]||d.a}else d.a=na;d.ed={...(d.ed||{}),t:d.t,a:d.a};return{d,was}}
+/* which artist NAMES were really changed? Moving an artist to another place in the list is not a change; a different spelling / capital letters is */
+function namePairs(oT,oA,nT,nA){const lst=(t,a)=>{const l=tparts(t).list;return l.length?l:(a&&a!=='Unknown'?[a]:[])},o=lst(oT,oA),n=lst(nT,nA),no=o.slice(),nn=n.slice();
+  for(let i=no.length-1;i>=0;i--){const j=nn.indexOf(no[i]);if(j>=0){no.splice(i,1);nn.splice(j,1)}}
+  if(!no.length||no.length!==nn.length)return[];const r=[];no.forEach((x,i)=>{if(nn[i]&&nz(x)&&x!==nn[i])r.push([x,nn[i]])});return r}
 function relink(o,n,skip){const ko=nz(o),ch=[];D.forEach(d=>{if(!d.rn||d.rv||d===skip)return;const r=relinkOne(d,x=>nz(x)==ko?n:null);if(r)ch.push(r)});return ch}
 function lnkApply(d){if(!d||!d.rn||!Object.keys(LNK).length)return;relinkOne(d,x=>LNK[nz(x)]||null)}
 function snack(text,undo){let e=$('snk');if(e)e.remove();e=document.createElement('div');e.id='snk';e.style.cssText='position:fixed;left:14px;right:14px;bottom:calc(24px + env(safe-area-inset-bottom));z-index:60;background:var(--card,#262b40);border:1px solid var(--border,#3a3f55);border-radius:14px;padding:12px 14px;display:flex;align-items:center;gap:12px;box-shadow:0 6px 24px rgba(0,0,0,.4);font-size:14px';
@@ -2578,7 +2582,7 @@ sync()};
 pn.addEventListener('focusout',e=>{if(e.target.dataset&&e.target.dataset.f=='a'){setTimeout(hideSug,150);artBase=null;fixArt();const el=e.target;el.textContent=get(cur,'a');sync()}});
 document.addEventListener('click',e=>{if(!open())return;const t=e.target;if(pn.contains(t)||bar.contains(t)||md.contains(t)||$('fp').contains(t)||(t.closest&&t.closest('.tt2,.r[data-i],.tk[data-i],#snk')))return;e.stopPropagation();e.preventDefault();closeP()},true);
 pn.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();e.target.blur()}};
-$('bsv').onclick=async()=>{const d=D[cur],oldAl=d.al,oldA=d.a,L=[d];fixArt();const chg={...pend};delete d.dr;Object.assign(d,pend);let lkO=null,lkCh=[];if(chg.a!==undefined&&oldA&&oldA!=='Unknown'&&nz(oldA)!==nz(d.a||'')){lkO=oldA;lkCh=relink(oldA,d.a,d)}if(d.rn){d.ed={...(d.ed||{}),...pend}}else{if(pend.al!==undefined){if(oldAl)D.forEach(x=>{if(!x.rn&&x!==d&&x.al===oldAl){x.al=pend.al;L.push(x)}});else if(pend.al&&pend.a===undefined){const mate=D.find(x=>!x.rn&&x!==d&&x.al===pend.al&&x.a);if(mate&&mate.a!==d.a)setArtist(d,mate.a)}}if(!await persist(L))return;if(page&&page.k=='rn'&&page.rt==1&&Object.keys(chg).length){await toRenamed(d,chg);return}}pend={};sync();plSyncRows();const i=cur;cur=-1;openP(i);chkSync();if(page&&page.k=='rn')rp();if(lkO)linkDone(lkO,d.a,lkCh);else toast('Saved')};
+$('bsv').onclick=async()=>{const d=D[cur],oldAl=d.al,oldA=d.a,oldT=d.t,L=[d];fixArt();const chg={...pend};delete d.dr;Object.assign(d,pend);let lkO=null,lkN=null,lkCh=[];if(chg.a!==undefined||chg.t!==undefined){for(const [o,n] of namePairs(oldT,oldA,d.t,d.a)){const c=relink(o,n,d);if(!lkO){lkO=o;lkN=n}else{LNK[nz(o)]=n;lnkSave()}lkCh=lkCh.concat(c)}}if(d.rn){d.ed={...(d.ed||{}),...pend}}else{if(pend.al!==undefined){if(oldAl)D.forEach(x=>{if(!x.rn&&x!==d&&x.al===oldAl){x.al=pend.al;L.push(x)}});else if(pend.al&&pend.a===undefined){const mate=D.find(x=>!x.rn&&x!==d&&x.al===pend.al&&x.a);if(mate&&mate.a!==d.a)setArtist(d,mate.a)}}if(!await persist(L))return;if(page&&page.k=='rn'&&page.rt==1&&Object.keys(chg).length){await toRenamed(d,chg);return}}pend={};sync();plSyncRows();const i=cur;cur=-1;openP(i);chkSync();if(page&&page.k=='rn')rp();if(lkO)linkDone(lkO,lkN,lkCh);else toast('Saved')};
 async function toRenamed(d,chg){const base=d.p.split('/').pop(),ex0=(base.match(/\.[^.]+$/)||[''])[0],nm=String(d.t||'').replace(/[\\\/:*?"<>|]/g,'').trim(),nw=(nm||stem(base))+ex0;
  const r=await api('/api/mark',{path:d.p,state:'1'});if(r&&r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}
  d.ma='1';page.rev=(page.rev||[]).filter(x=>x.path!==d.p);
@@ -2832,7 +2836,20 @@ if(window.ResizeObserver){let rq=0;const ro=new ResizeObserver(()=>{if(rq)return
 if(document.fonts&&document.fonts.ready)document.fonts.ready.then(size);
 last=ls.scrollTop;
 let topH=tp.offsetHeight;if(window.ResizeObserver)new ResizeObserver(()=>{requestAnimationFrame(()=>{if(!tp.style.height)topH=tp.offsetHeight})}).observe(tp);
+let pre=0,preGrow=false;
+/* called when the page starts sliding: the bar already starts easing from its old size to the new one, together with the slide (not after it) */
+window.barPre=function(i,slideMs){if(off||pre||!animOn()||root.hasAttribute('data-compact'))return;
+  const ss=[$('srt'),$('sr0')],old=ss.map(e=>e.style.display),h0=tp.offsetHeight;
+  clearTimeout(sn);tp.classList.remove('snap');tp.style.transition='none';tp.style.height='';
+  ss.forEach(e=>e.style.display=(i==3||i==5)?'none':'');apply(0);const h1=tp.offsetHeight;
+  ss.forEach((e,k)=>e.style.display=old[k]);barAnim=false;apply(0);
+  if(Math.abs(h1-h0)<3){tp.style.transition='';return}
+  const ms=Math.max(TB('tabBarMs',600),(slideMs||0)+260);
+  pre=1;preGrow=h1>h0;barAnim=true;tp.style.minHeight='0px';tp.style.height=h0+'px';tp.style.overflow='hidden';void tp.offsetHeight;
+  tp.style.transition='height '+ms+'ms cubic-bezier(.45,0,.2,1)';tp.style.height=h1+'px';
+  sn=setTimeout(()=>{pre=0;barAnim=false;tp.style.transition='none';tp.style.height='';tp.style.overflow='';apply(0);topH=tp.offsetHeight;void tp.offsetHeight;tp.style.transition=''},ms+40)};
 new MutationObserver(()=>{if(off){snapTo(0);return}
+  if(pre){pre=0;if(preGrow)for(const e of [$('srt'),$('sr0')]){e.classList.remove('sfade');void e.offsetWidth;e.classList.add('sfade')}return}
   /* switching to a tab with / without a search bar: the whole bar slowly grows or shrinks (the titles stay where they are), the search bar fades in */
   const h0=topH;barAnim=false;clearTimeout(sn);tp.classList.remove('snap');tp.style.transition='none';tp.style.height='';apply(0);
   const h1=tp.offsetHeight,ms=TB('tabBarMs',380);
@@ -2886,10 +2903,11 @@ function frame(eff){const w=width();
   if(!S){ls.style.transform='translate3d('+eff*K('edgeResistance',.3)+'px,0,0)';return}
   const p=clamp(Math.abs(eff)/w,0,1),a=look(p);
   ls.style.transform='translate3d('+eff+'px,0,0) scale('+a.sc+')';ls.style.opacity=a.op;
-  if(ghost){const b=look(1-p);ghost.style.transform='translate3d('+((S.side>0?w:-w)+eff)+'px,0,0) scale('+b.sc+')';ghost.style.opacity=b.op}
+  if(ghost){ghost.style.top=ls.offsetTop+'px';ghost.style.height=ls.offsetHeight+'px';const b=look(1-p);ghost.style.transform='translate3d('+((S.side>0?w:-w)+eff)+'px,0,0) scale('+b.sc+')';ghost.style.opacity=b.op}
   titles(S.k0+(S.k1-S.k0)*p)}
 function settle(eff0,target,commit){pbusy=true;ls.style.pointerEvents='none';
   const w=width(),fast=!animOn(),base=fast?K('settleFastMs',150):K('settleMs',340),dur=Math.max(fast?70:110,base*Math.abs(target-eff0)/w),t0=performance.now();
+  if(commit&&S&&window.barPre)try{barPre(S.t,dur)}catch(e){}
   const tap=eff0===0&&target!==0;   /* a tap on a tab name starts from standing still: gentle start AND end. A finger release is already moving: only a gentle end */
   const step=now=>{const u=clamp((now-t0)/dur,0,1),e=tap?(u<.5?4*u*u*u:1-Math.pow(-2*u+2,3)/2):1-Math.pow(1-u,3);frame(eff0+(target-eff0)*e);
     if(u<1)raf=requestAnimationFrame(step);
