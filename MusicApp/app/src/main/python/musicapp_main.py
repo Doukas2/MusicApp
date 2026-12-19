@@ -552,18 +552,41 @@ def watch(items):
     shutil.rmtree(stage, ignore_errors=True)
     return {"found": found}
 
+
+_SMALLW = {"and", "or", "but", "nor", "in", "of", "on", "at", "to", "a", "an", "the", "for"}
+def title_case(t):
+    """Title rule: more than 4 words -> only the first letter is a capital; 4 words or fewer -> every word starts with a capital, except small words (and, or, but, in ...)."""
+    words = t.split()
+    real = [w for w in words if any(c.isalpha() for c in w)]
+    if not real: return t
+    def cap(w):
+        for i, c in enumerate(w):
+            if c.isalpha(): return w[:i] + c.upper() + w[i + 1:].lower()
+        return w
+    first = next(i for i, w in enumerate(words) if any(c.isalpha() for c in w))
+    out = []
+    for i, w in enumerate(words):
+        if len(real) > 4: out.append(cap(w) if i == first else w.lower())
+        elif i == first or w.lower().strip(".,!?;:()[]\"'") not in _SMALLW: out.append(cap(w) if not (w.isupper() and 2 <= len(w) <= 3 and w.isalpha()) else w)
+        else: out.append(w.lower())
+    return " ".join(out)
+
 def patched(srcdir=None):
     src = base64.b64decode("".join(CLEANER_B64.split())).decode("utf-8")
     for name, val in (("DOWNLOADS", srcdir or sources()[0]), ("MUSIC", CFG["dest"]), ("REVIEW", to_review_dir()), ("REVIEW_NOW", review_now_dir()),
                       ("ARTISTS_FILE", APP_DIR + "/artists.txt"), ("CACHE_FILE", APP_DIR + "/cleaner_cache.json"), ("LIB_DIRS", [CFG["dest"], BASE + "/Download"])):
         src = re.sub(r"(?m)^%s = .*$" % name, lambda _m, n=name, v=val: "%s = %r" % (n, v), src)
-    return src.replace("Check the name, or run 'termux-setup-storage' and tap Allow.", "Check the folder name, and that the app has file access.")
+    src = src.replace("Check the name, or run 'termux-setup-storage' and tap Allow.", "Check the folder name, and that the app has file access.")
+    # every title the cleaner writes (file name and tag) follows the title rule
+    src = src.replace("def label(title, artists):\n    return f\"{title} - {', '.join(artists)}\"", "_TC = None\ndef label(title, artists):\n    return f\"{_TC(title) if _TC else title} - {', '.join(artists)}\"")
+    return src
 
 def _load_cleaner(argv, srcdir=None):
     mod = types.ModuleType("music_cleaner_run"); mod.__file__ = "cleaner.py"
     old = sys.argv; sys.argv = ["cleaner"] + list(argv)
     try: exec(compile(patched(srcdir), "cleaner.py", "exec"), mod.__dict__)
     finally: sys.argv = old
+    mod._TC = title_case
     mod.run_scan = media_scan
     _orig_decide = mod.decide
     def _decide(stem, known, idx, mode="auto", path=None):
@@ -1122,7 +1145,7 @@ def web_rescue(items, rev, review):
     for r, w in zip(todo, res):
         if not w: continue
         ext = os.path.splitext(r["file"])[1]
-        name = re.sub(r'[\\/:*?"<>|]', "", "%s - %s" % (w["title"], ", ".join(w["artists"]))).strip()
+        name = re.sub(r'[\\/:*?"<>|]', "", "%s - %s" % (title_case(w["title"]), ", ".join(w["artists"]))).strip()
         it = {"old": r["file"], "new": name + ext, "title": name, "artist": w["artists"][0], "album": "", "genre": "", "year": w["year"], "track": "", "len": "", "format": ext[1:].upper(), "size": "", "src": r["path"], "web": 1}
         try:
             inf = read_song(r["path"]); it.update(album=inf["album"], genre=inf["genre"], track=inf["track"], len=inf["len"], size=inf["size"])
@@ -1169,7 +1192,7 @@ def web_job_start(rev):
 
 def _web_item(r, w):
     ext = os.path.splitext(r["file"])[1]
-    name = re.sub(r'[\\/:*?"<>|]', "", "%s - %s" % (w["title"], ", ".join(w["artists"]))).strip()
+    name = re.sub(r'[\\/:*?"<>|]', "", "%s - %s" % (title_case(w["title"]), ", ".join(w["artists"]))).strip()
     it = {"old": r["file"], "new": name + ext, "title": name, "artist": w["artists"][0], "album": "", "genre": "", "year": w["year"], "track": "", "len": "", "format": ext[1:].upper(), "size": "", "src": r["path"], "web": 1}
     try:
         inf = read_song(r["path"]); it.update(album=inf["album"], genre=inf["genre"], track=inf["track"], len=inf["len"], size=inf["size"])
@@ -2093,7 +2116,7 @@ html,body{margin:0;height:100%;background:var(--background)}
 .r{display:flex;gap:12px;align-items:center;padding:8px 6px;border-radius:12px;cursor:pointer;user-select:none}
 .r.sel,.tk.sel{background:var(--highlight);border-radius:12px}
 .dr{display:flex;align-items:center;gap:12px;padding:8px 6px}.r.dv{background:rgba(255,184,77,.26);outline:1.5px solid #ffb84d;border-radius:12px}
-.sug{background:var(--card);border-radius:12px;max-height:176px;overflow-y:auto;margin:6px 0 2px}.sug div{padding:11px 14px;font-size:15px;border-bottom:.5px solid var(--border)}.sug div:last-child{border-bottom:0}
+.sug{background:var(--card);border-radius:12px;max-height:220px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;margin:6px 0 2px}.sug div{padding:11px 14px;font-size:15px;border-bottom:.5px solid var(--border)}.sug div:last-child{border-bottom:0}
 .art{position:relative;width:44px;height:44px;border-radius:10px;background:var(--tile);display:flex;align-items:center;justify-content:center;color:var(--icons);flex:none;overflow:hidden}
 .art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .art.on:after{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--highlight-strong)}
@@ -2271,7 +2294,7 @@ const gr=x=>/[\u0370-\u03ff]/.test((x.t||'')[0]||''),open=()=>pn.style.display==
 const sec=s=>{const p=(s||'0:0').split(':');return(+p[0])*60+(+p[1]||0)},fmt=t=>Math.floor(t/60)+':'+String(t%60).padStart(2,'0'),num=i=>/^\d+$/.test(D[i].tr||'')&&+D[i].tr>0?D[i].tr:'-';
 const np=o=>Object.assign({sub:0,sel:new Set(),selA:new Set(),selR:new Set(),selP:new Set(),ord:[],q:'',m:0},o);
 const snap=d=>({t:d.t,a:d.a,al:d.al,g:d.g,y:d.y,tr:d.tr});
-const img=p=>p?(p.startsWith('data:')?'<img src="'+p+'">':'<img loading="lazy" decoding="async" src="/api/art?p='+encodeURIComponent(p)+'&v='+artV+'" onerror="this.remove()">'):'';
+const img=p=>p?(p.startsWith('data:')?'<img src="'+p+'">':'<img alt="" loading="lazy" decoding="async" style="opacity:0" src="/api/art?p='+encodeURIComponent(p)+'&v='+artV+'" onload="this.style.opacity=1" onerror="this.remove()">'):'';
 const tl=(on,p)=>'<div class="art'+(on?' on':'')+'">'+ic('music',22)+img(p)+(on?'<span class="tk2">'+ic('check',26)+'</span>':'')+'</div>';
 const okb=t=>'<button class="bsv" style="width:100%;margin-top:14px;flex:none" onclick="$(\'md\').style.display=\'none\'">'+(t||'OK')+'</button>';
 let srchOn=false,srchTok=0;
@@ -2441,7 +2464,8 @@ if(!nv)L=b.slice(1);else{const j=b.findIndex((x,k)=>k>0&&nz(x)==nz(nv));if(j>0){
 setF('t',B.head+(L.length?' - '+L.join(', '):''));setF('a',L[0]||'')}
 function fixArt(){const t=get(cur,'t'),i=t.lastIndexOf(' - ');if('a' in pend&&pend.a===''&&i>0){const f=t.slice(i+3).split(', ')[0].trim();if(f)setF('a',f)}}
 function hideSug(){const x=$('sug');if(x)x.remove()}
-function showSug(el,v){hideSug();const q=v.trim();if(!q)return;const A=artists().filter(x=>x.t!=='Unknown').map(x=>({t:x.t})),a=flt(A,q).concat(fz(A,q)).filter(x=>nz(x.t)!==nz(q)).sort((x,y)=>(nz(y.t).startsWith(nz(q))?1:0)-(nz(x.t).startsWith(nz(q))?1:0)).slice(0,40);if(!a.length)return;const d=document.createElement('div');d.className='sug';d.id='sug';d.innerHTML=a.map(x=>'<div data-sg="'+encodeURIComponent(x.t)+'">'+esc(x.t)+'</div>').join('');el.insertAdjacentElement('afterend',d);d.onpointerdown=ev=>{const t=ev.target.closest('[data-sg]');if(!t)return;ev.preventDefault();const n=decodeURIComponent(t.dataset.sg);el.textContent=n;artEdit(n);hideSug();sync()}}
+function showSug(el,v){hideSug();const q=v.trim();if(!q)return;const A=artists().filter(x=>x.t!=='Unknown').map(x=>({t:x.t})),a=flt(A,q).concat(fz(A,q)).filter(x=>nz(x.t)!==nz(q)).sort((x,y)=>(nz(y.t).startsWith(nz(q))?1:0)-(nz(x.t).startsWith(nz(q))?1:0)).slice(0,40);if(!a.length)return;const d=document.createElement('div');d.className='sug';d.id='sug';d.innerHTML=a.map(x=>'<div data-sg="'+encodeURIComponent(x.t)+'">'+esc(x.t)+'</div>').join('');el.insertAdjacentElement('afterend',d);d.onmousedown=ev=>ev.preventDefault();['touchstart','touchmove','pointerdown','pointermove'].forEach(k=>d.addEventListener(k,ev=>ev.stopPropagation(),{passive:true}));
+ d.onclick=ev=>{const t=ev.target.closest('[data-sg]');if(!t)return;const n=decodeURIComponent(t.dataset.sg);el.textContent=n;artEdit(n);hideSug();sync()}}
 pn.oninput=e=>{const f=e.target.dataset.f;if(!f)return;let v=e.target.textContent;if(f=='tr'||f=='y'){const nv=v.replace(/\D/g,'').slice(0,4);if(nv!==v){e.target.textContent=nv;v=nv}}
 if(f=='a'){setF('a',v);artEdit(v);showSug(e.target,v);sync();return}
 setF(f,v);const d=D[cur];
