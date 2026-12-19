@@ -7,6 +7,8 @@
    An EMPTY folder has no font of its own: it falls back to the Accent Font, and if that
    is empty too, to the phone's normal font (--font-default). That is what the chains below do.
    ===================================================================== */
+/* the "..." shown when a title is too long: always drawn by the phone's normal font, so the dots sit on the line, next to the letters */
+@font-face{font-family:"Re-tag Dots";src:local("Roboto"),local("Noto Sans"),local("Droid Sans"),local("Arial");unicode-range:U+2026}
 @font-face{font-family:"Re-tag Header";  src:url(/fonts/header-font);        font-weight:100 900;font-display:block}
 @font-face{font-family:"Re-tag Accent";  src:url(/fonts/accent-font);        font-weight:100 900;font-display:block}
 @font-face{font-family:"Re-tag Album";   src:url(/fonts/album-font);         font-weight:100 900;font-display:block}
@@ -17,13 +19,13 @@
 
 :root{
   --font-default:Roboto,"Segoe UI",system-ui,sans-serif;          /* the phone's normal font */
-  --font-accent:"Re-tag Accent",var(--font-default);               /* everything that has no font of its own */
-  --font-header:"Re-tag Header",var(--font-accent);
-  --font-album:"Re-tag Album",var(--font-accent);
-  --font-song:"Re-tag Song",var(--font-accent);
-  --font-artist:"Re-tag Artist",var(--font-accent);
-  --font-settings:"Re-tag Settings",var(--font-accent);
-  --font-quick:"Re-tag Quick",var(--font-accent);
+  --font-accent:"Re-tag Dots","Re-tag Accent",var(--font-default);               /* everything that has no font of its own */
+  --font-header:"Re-tag Dots","Re-tag Header",var(--font-accent);
+  --font-album:"Re-tag Dots","Re-tag Album",var(--font-accent);
+  --font-song:"Re-tag Dots","Re-tag Song",var(--font-accent);
+  --font-artist:"Re-tag Dots","Re-tag Artist",var(--font-accent);
+  --font-settings:"Re-tag Dots","Re-tag Settings",var(--font-accent);
+  --font-quick:"Re-tag Dots","Re-tag Quick",var(--font-accent);
 }
 
 /* ---- ACCENT FONT: search, Date added, "300 songs", buttons, small details ... (the base font of the whole app) ---- */
