@@ -2195,7 +2195,7 @@ html,body{margin:0;height:100%;background:var(--background)}
 .ph button{background:none;border:none;color:inherit;font:inherit;cursor:pointer}
 .hw{overflow:hidden;max-height:130px;transition:max-height .25s,opacity .2s;flex:none}.hw.h{max-height:0;opacity:0}
 .tabs{display:flex;gap:26px;white-space:nowrap;padding:16px 18px 6px;flex:none;align-items:baseline;overflow-x:auto;scrollbar-width:none;touch-action:pan-x}.tabs::-webkit-scrollbar{display:none}
-.tabs span{font-size:19px;color:var(--tabs);cursor:pointer;flex:none}.tabs span:first-child{margin-left:auto}.tabs span:last-child{margin-right:auto}.tabs .on{font-size:26px;color:var(--active);font-weight:500}
+.tabs span{font-size:26px;font-weight:500;color:var(--tabs);cursor:pointer;flex:none;display:inline-block;transform-origin:50% 100%;will-change:transform}.tabs span:first-child{margin-left:auto}.tabs span:last-child{margin-right:auto}.tabs .on{color:var(--active)}
 .sr{display:flex;align-items:center;gap:8px;background:var(--search);border-radius:24px;padding:0 16px;margin:6px auto 0;width:min(88%,330px);flex:none;color:var(--search-text)}
 .sr input{flex:1;background:none;border:none;outline:none;color:var(--text);font-size:14px;padding:10px 0;min-width:0}.sr input::placeholder{color:var(--search-text)}
 .srt{display:flex;align-items:center;gap:8px;padding:8px 18px;font-size:13px;color:var(--muted);flex:none}
@@ -2844,7 +2844,7 @@ window.barPre=function(i,slideMs){if(off||!animOn()||root.hasAttribute('data-com
   ss.forEach(e=>e.style.display=(i==3||i==5)?'none':'');apply(0);const h1=tp.offsetHeight;
   ss.forEach((e,k)=>e.style.display=old[k]);barAnim=false;apply(0);
   if(Math.abs(h1-h0)<3){tp.style.transition='';pre=0;return}
-  const ms=Math.max(TB('tabBarMs',600),(slideMs||0)+260);
+  const ms=Math.max(TB('tabBarMs',450),(slideMs||0)+110);
   pre=1;preGrow=h1>h0;barAnim=true;tp.style.minHeight='0px';tp.style.height=h0+'px';tp.style.overflow='hidden';void tp.offsetHeight;
   tp.style.transition='height '+ms+'ms cubic-bezier(.45,0,.2,1)';tp.style.height=h1+'px';
   sn=setTimeout(()=>{pre=0;barAnim=false;tp.style.transition='none';tp.style.height='';tp.style.overflow='';apply(0);topH=tp.offsetHeight;void tp.offsetHeight;tp.style.transition=''},ms+40)};
@@ -2881,14 +2881,21 @@ let st=null,S=null,ghost=null,pbusy=false,raf=0,sA=26,sI=19,inP=false,clickBlock
 /* how a page looks when it is "off" away from the middle (0 = in the middle, 1 = completely out) */
 function look(off){const s=K('startAt',.8),k=clamp((off-s)/Math.max(.001,1-s),0,1);return{sc:1-(1-K('scale',.95))*k,op:1-(1-K('opacity',.8))*k}}
 /* tab names: the one the pages are moving towards slowly turns white and big, the other slowly turns grey and small (opacity never changes) */
-function measure(){const on=tbE.querySelector('.on'),off=[...tbE.children].find(x=>x!==on);if(on)sA=parseFloat(getComputedStyle(on).fontSize)||26;if(off)sI=parseFloat(getComputedStyle(off).fontSize)||19}
-function titles(pos){const sp=[...tbE.children];pos=clamp(pos,0,sp.length-1);
-  sp.forEach((el,i)=>{const w=Math.max(0,1-Math.abs(i-pos));el.style.fontSize=(sI+(sA-sI)*w)+'px';el.style.color='color-mix(in srgb,var(--active) '+(w*100).toFixed(1)+'%,var(--tabs))';el.style.fontWeight=Math.round(400+100*w)});
-  const f=Math.floor(pos),c=Math.min(sp.length-1,f+1),fr=pos-f,mid=i=>sp[i].offsetLeft+sp[i].offsetWidth/2;
+const R=.73;   /* size of a tab name that is not selected (compared with the selected one) */
+function measure(){}
+/* The names are all the same real size and are only SCALED, from their bottom-middle, so nothing in the row ever changes height or jumps.
+   The neighbours are pulled in by the amount the name shrank, so the spacing looks like before. */
+function titles(pos){const sp=[...tbE.children];pos=clamp(pos,0,sp.length-1);const sc=[];
+  sp.forEach((el,i)=>{const w=Math.max(0,1-Math.abs(i-pos)),k=R+(1-R)*w,ow=el.offsetWidth;sc.push(k);
+    el.style.transform='translateX('+(-ow*(1-k)/2).toFixed(2)+'px) scale('+k.toFixed(4)+')';
+    if(i<sp.length-1)el.style.marginRight=(-ow*(1-k)).toFixed(2)+'px';
+    el.style.color='color-mix(in srgb,var(--active) '+(w*100).toFixed(1)+'%,var(--tabs))'});
+  const f=Math.floor(pos),c=Math.min(sp.length-1,f+1),fr=pos-f,mid=i=>sp[i].offsetLeft+sp[i].offsetWidth*sc[i]/2;
   tbE.scrollLeft=mid(f)*(1-fr)+mid(c)*fr-tbE.clientWidth/2;root.style.setProperty('--tab-i',pos.toFixed(3))}
-function clearTitles(){[...tbE.children].forEach(el=>{el.style.fontSize='';el.style.color='';el.style.fontWeight=''})}
-new MutationObserver(()=>{if(S)return;const i=[...tbE.children].findIndex(x=>x.classList.contains('on'));if(i>=0)root.style.setProperty('--tab-i',i)}).observe(tbE,{attributes:true,subtree:true,attributeFilter:['class']});
-{const i0=[...tbE.children].findIndex(x=>x.classList.contains('on'));if(i0>=0)root.style.setProperty('--tab-i',i0)}
+function curPos(){const i=[...tbE.children].findIndex(x=>x.classList.contains('on'));return i<0?0:i}
+function clearTitles(){titles(curPos())}
+new MutationObserver(()=>{if(S)return;titles(curPos())}).observe(tbE,{attributes:true,subtree:true,attributeFilter:['class']});
+titles(curPos());addEventListener('load',()=>titles(curPos()));addEventListener('resize',()=>{if(!S)titles(curPos())});if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>{if(!S)titles(curPos())});
 /* the page that arrives: the same list, drawn for the other tab, placed next to the real one */
 function makeGhost(t,side){const g=document.createElement('div');g.className='ls pager-ghost';g.setAttribute('aria-hidden','true');
   g.style.left=ls.offsetLeft+'px';g.style.top=ls.offsetTop+'px';g.style.width=ls.offsetWidth+'px';g.style.height=ls.offsetHeight+'px';
@@ -2914,7 +2921,7 @@ function settle(eff0,target,commit){pbusy=true;pc=commit;
   const tap=eff0===0&&target!==0;   /* a tap on a tab name starts from standing still: gentle start AND end. A finger release is already moving: only a gentle end */
   const step=now=>{const u=clamp((now-t0)/dur,0,1),e=tap?(u<.5?4*u*u*u:1-Math.pow(-2*u+2,3)/2):1-Math.pow(1-u,3);frame(eff0+(target-eff0)*e);
     if(u<1)raf=requestAnimationFrame(step);
-    else raf=requestAnimationFrame(()=>{raf=requestAnimationFrame(()=>done(commit))})};   /* let the last frame be shown BEFORE the heavy list drawing starts (that hitch was the jump) */
+    else done(commit)};   /* let the last frame be shown BEFORE the heavy list drawing starts (that hitch was the jump) */
   raf=requestAnimationFrame(step)}
 function done(commit){cancelAnimationFrame(raf);const t=S&&S.t;
   ls.style.transform='';ls.style.opacity='';ls.style.willChange='';ls.style.pointerEvents='';
