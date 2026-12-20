@@ -2385,7 +2385,9 @@ const gr=x=>/[\u0370-\u03ff]/.test((x.t||'')[0]||''),open=()=>pn.style.display==
 const sec=s=>{const p=(s||'0:0').split(':');return(+p[0])*60+(+p[1]||0)},fmt=t=>Math.floor(t/60)+':'+String(t%60).padStart(2,'0'),num=i=>/^\d+$/.test(D[i].tr||'')&&+D[i].tr>0?D[i].tr:'-';
 const np=o=>Object.assign({sub:0,sel:new Set(),selA:new Set(),selR:new Set(),selP:new Set(),ord:[],q:'',m:0},o);
 const snap=d=>({t:d.t,a:d.a,al:d.al,g:d.g,y:d.y,tr:d.tr});
-const img=p=>p?(p.startsWith('data:')?'<img src="'+p+'">':'<img alt="" loading="lazy" decoding="async" style="opacity:0" src="/api/art?p='+encodeURIComponent(p)+'&v='+artV+'" onload="this.style.opacity=1" onerror="this.remove()">'):'';
+const IMGOK=new Set();   /* covers that were already shown once: drawn again at once (no fade-in), so re-drawing the list never makes them blink */
+const img=p=>{if(!p)return'';if(p.startsWith('data:'))return'<img src="'+p+'">';const u='/api/art?p='+encodeURIComponent(p)+'&v='+artV,ok=IMGOK.has(u);
+  return'<img alt="" '+(ok?'':'loading="lazy" decoding="async" style="opacity:0" ')+'src="'+u+'" onload="IMGOK.add(this.getAttribute(\'src\'));this.style.opacity=1" onerror="if(this._r){this.remove()}else{this._r=1;var t=this,u=t.getAttribute(\'src\');setTimeout(function(){t.src=u},500)}">'};
 const tl=(on,p)=>'<div class="art'+(on?' on':'')+'">'+ic('music',22)+img(p)+(on?'<span class="tk2">'+ic('check',26)+'</span>':'')+'</div>';
 const okb=t=>'<button class="bsv" style="width:100%;margin-top:14px;flex:none" onclick="$(\'md\').style.display=\'none\'">'+(t||'OK')+'</button>';
 let srchOn=false,srchTok=0;
