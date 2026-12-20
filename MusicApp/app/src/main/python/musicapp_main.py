@@ -2838,12 +2838,12 @@ last=ls.scrollTop;
 let topH=tp.offsetHeight;if(window.ResizeObserver)new ResizeObserver(()=>{requestAnimationFrame(()=>{if(!tp.style.height)topH=tp.offsetHeight})}).observe(tp);
 let pre=0,preGrow=false;
 /* called when the page starts sliding: the bar already starts easing from its old size to the new one, together with the slide (not after it) */
-window.barPre=function(i,slideMs){if(off||pre||!animOn()||root.hasAttribute('data-compact'))return;
+window.barPre=function(i,slideMs){if(off||!animOn()||root.hasAttribute('data-compact'))return;
   const ss=[$('srt'),$('sr0')],old=ss.map(e=>e.style.display),h0=tp.offsetHeight;
   clearTimeout(sn);tp.classList.remove('snap');tp.style.transition='none';tp.style.height='';
   ss.forEach(e=>e.style.display=(i==3||i==5)?'none':'');apply(0);const h1=tp.offsetHeight;
   ss.forEach((e,k)=>e.style.display=old[k]);barAnim=false;apply(0);
-  if(Math.abs(h1-h0)<3){tp.style.transition='';return}
+  if(Math.abs(h1-h0)<3){tp.style.transition='';pre=0;return}
   const ms=Math.max(TB('tabBarMs',600),(slideMs||0)+260);
   pre=1;preGrow=h1>h0;barAnim=true;tp.style.minHeight='0px';tp.style.height=h0+'px';tp.style.overflow='hidden';void tp.offsetHeight;
   tp.style.transition='height '+ms+'ms cubic-bezier(.45,0,.2,1)';tp.style.height=h1+'px';
@@ -2905,7 +2905,10 @@ function frame(eff){const w=width();
   ls.style.transform='translate3d('+eff+'px,0,0) scale('+a.sc+')';ls.style.opacity=a.op;
   if(ghost){ghost.style.top=ls.offsetTop+'px';ghost.style.height=ls.offsetHeight+'px';const b=look(1-p);ghost.style.transform='translate3d('+((S.side>0?w:-w)+eff)+'px,0,0) scale('+b.sc+')';ghost.style.opacity=b.op}
   titles(S.k0+(S.k1-S.k0)*p)}
-function settle(eff0,target,commit){pbusy=true;ls.style.pointerEvents='none';
+let pc=false;
+/* a new touch / tap while the last page is still settling: finish that one at once, so you can keep swiping quickly */
+function finish(){if(!pbusy)return;cancelAnimationFrame(raf);done(pc)}
+function settle(eff0,target,commit){pbusy=true;pc=commit;
   const w=width(),fast=!animOn(),base=fast?K('settleFastMs',150):K('settleMs',340),dur=Math.max(fast?70:110,base*Math.abs(target-eff0)/w),t0=performance.now();
   if(commit&&S&&window.barPre)try{barPre(S.t,dur)}catch(e){}
   const tap=eff0===0&&target!==0;   /* a tap on a tab name starts from standing still: gentle start AND end. A finger release is already moving: only a gentle end */
@@ -2917,7 +2920,7 @@ function done(commit){cancelAnimationFrame(raf);const t=S&&S.t;
   ls.style.transform='';ls.style.opacity='';ls.style.willChange='';ls.style.pointerEvents='';
   clearTitles();dropGhost();S=null;body.classList.remove('pg-drag');pbusy=false;
   if(commit&&t!=null){inP=true;try{goTab(t,1)}finally{inP=false}enterRows(true)}}
-function pagerGo(t){if(pbusy)return;
+function pagerGo(t){if(pbusy)finish();
   if(st||t===tab||page||msOn||O.indexOf(t)<0||O.indexOf(tab)<0){goTab(t,1);return}
   const side=O.indexOf(t)>O.indexOf(tab)?1:-1;body.classList.add('pg-drag');ls.style.willChange='transform,opacity';begin(t,side);settle(0,-side*width(),true)}
 window.pagerGo=pagerGo;
@@ -2936,7 +2939,7 @@ function enterRows(skipSeen){endEnter();if(!animOn()||!window.IntersectionObserv
 const goTab0=goTab;goTab=function(t,h){const was=tab,r=goTab0(t,h);if(!inP&&t!==was)enterRows(false);return r};
 /* ---- the finger ---- */
 function abort(){if(st&&st.drag){const s=st;st=null;settle(s.eff,0,false)}else st=null;ptr.style.display='none';ptr.style.transform='translateY(-50px)'}
-ls.addEventListener('touchstart',e=>{if(pbusy)return;if(e.touches.length>1){abort();return}const t=e.touches[0];
+ls.addEventListener('touchstart',e=>{if(pbusy)finish();if(e.touches.length>1){abort();return}const t=e.touches[0];
   st={x:t.clientX,y:t.clientY,axis:null,lock:0,eff:0,drag:false,samples:[[t.clientX,e.timeStamp||performance.now()]],pd:0,swipeOK:!msOn&&!page,ptrOK:ls.scrollTop<=0&&(tab<3||tab==4)&&!msOn}},{passive:true});
 ls.addEventListener('touchmove',e=>{if(!st||pbusy)return;if(e.touches.length>1){abort();return}
   const t=e.touches[0],dx=t.clientX-st.x,dy=t.clientY-st.y;
