@@ -2203,6 +2203,7 @@ html,body{margin:0;height:100%;background:var(--background)}
 .ls,.pl,.pn{overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 .ls{flex:1;min-height:0;padding:8px 18px 160px 10px;user-select:none}
 .r{display:flex;gap:12px;align-items:center;padding:8px 6px;border-radius:12px;cursor:pointer;user-select:none}
+.ls>.r:not(.dv):not(.sel),.ls>.ab2>.r:not(.sel){border:0;outline:0;box-shadow:none;-webkit-tap-highlight-color:transparent}.ls>.r:focus,.ls>.r:focus-visible,.ls>.r:active{outline:0;box-shadow:none}
 .r.sel,.tk.sel{background:var(--highlight);border-radius:12px}
 .dr{display:flex;align-items:center;gap:12px;padding:8px 6px}.r.dv{background:rgba(255,184,77,.26);outline:1.5px solid #ffb84d;border-radius:12px}
 .sug{background:var(--card);border-radius:12px;max-height:220px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;margin:6px 0 2px}.sug div{padding:11px 14px;font-size:15px;border-bottom:.5px solid var(--border)}.sug div:last-child{border-bottom:0}
@@ -2234,6 +2235,7 @@ html,body{margin:0;height:100%;background:var(--background)}
 .v.hl{background:var(--highlight-soft);border-radius:8px;padding:6px}
 .tl{font-size:17px;font-weight:500}
 .v:empty:before{content:"-";color:var(--muted)}
+.bar,.rb,.xb,.wsb{translate:0 var(--kb,0px)}
 .bar{position:fixed;right:0;bottom:0;width:54%;display:none;gap:10px;padding:10px 12px;background:var(--panel);border-top:.5px solid var(--border);border-left:.5px solid var(--border);z-index:8}
 .rb,.xb{position:fixed;left:0;right:0;bottom:0;display:none;gap:12px;padding:12px 16px;background:var(--background);border-top:.5px solid var(--border);z-index:5;align-items:center}
 .bc,.bsv{flex:1;border-radius:12px;padding:10px 0;font-size:14px}.bc{border:1.5px solid var(--outline)}.bsv{background:var(--accent);color:var(--on-accent);font-weight:500}
@@ -3284,6 +3286,8 @@ function showWelcome(){const WL=(window.ANIM&&ANIM.welcome)||{};let seen=false;t
 showWelcome();
 fabU();load().then(async()=>{warmAlbums();await plLoad();plSync()});
 api('/api/settings').then(s=>{if(s&&!s.error&&!s.setup)setupAsk(0)});
+/* the on-screen keyboard: the bottom bars (progress, Cancel / Save) stay where they are and the keyboard simply covers them */
+(function(){let mh=innerHeight,mw=innerWidth;const f=()=>{if(innerWidth!==mw){mw=innerWidth;mh=innerHeight}if(innerHeight>mh)mh=innerHeight;const k=mh-innerHeight;document.documentElement.style.setProperty('--kb',(k>120?k:0)+'px')};addEventListener('resize',f);f()})();
 </script></body></html>
 """
 
