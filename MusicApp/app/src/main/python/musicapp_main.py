@@ -791,19 +791,36 @@ def rename_one(srcdir):
     if r.returncode != 0: return {"error": "The cleaner stopped with an error:\n" + tail}
     after = sum(1 for f in audio_in(srcdir) if song_state(os.path.join(srcdir, f)) == "1")
     ok = max(0, after - before)
-    return {"ok": ok, "failed": max(0, len(todo) - ok), "tail": tail}
+    return {"ok": ok, "failed": max(0, len(todo) - ok), "tail": tail, "fl": failed_list(srcdir, r.stdout)}
+
+def failed_list(srcdir, out):
+    """The songs the cleaner could not rename, with the reason. None of them gets the 'renamed' tag
+    (that tag is written only after the new name and tags were saved; a failed song is marked 'review' instead)."""
+    fl, last = {}, None
+    for ln in (out or "").splitlines():
+        m = re.match(r"^(REVIEW NOW|REVIEW)\s+(.+?)\s{3}\((.*)\)\s*$", ln)
+        if m: fl[m.group(2)] = m.group(3); last = None; continue
+        m = re.match(r"^OK\s+(.+?)\s{2}->\s", ln)
+        if m: last = m.group(1); continue
+        m = re.match(r"^\s*FAILED:\s*(.*)$", ln)
+        if m and last: fl[last] = "could not save it: " + m.group(1)[:120]
+    res = []
+    for f, why in fl.items():
+        pth = os.path.join(srcdir, f)
+        if os.path.exists(pth) and song_state(pth) != "1": res.append({"path": pth, "name": f, "why": why})
+    return res
 
 def quick_rename():
     if not cleaner_ok():
         return {"error": "music_cleaner.py not found in Termux home folder"}
-    ok = failed = 0; err = None; tail = ""
+    ok = failed = 0; err = None; tail = ""; fl = []
     for s in sources():
         r = rename_one(s)
         if "error" in r: err = err or r["error"]; continue
-        ok += r["ok"]; failed += r["failed"]; tail = r.get("tail", tail)
+        ok += r["ok"]; failed += r["failed"]; tail = r.get("tail", tail); fl += r.get("fl", [])
     if ok == 0 and failed == 0:
         return {"error": err or "There are no songs to rename in the selected folders.\n" + "\n".join(sources())}
-    return {"ok": ok, "failed": failed}
+    return {"ok": ok, "failed": failed, "fl": fl}
 
 UNDO_J = []        # the last 5 rename actions, newest last (kept on disk too, so closing the app does not lose them)
 UNDO_FILE = APP_DIR + "/undo_journal.json"
@@ -2182,6 +2199,15 @@ class H(BaseHTTPRequestHandler):
                     self.send(res)
                 elif self.path == "/api/cover": set_cover(body["path"], base64.b64decode(body["data"])); self.send({"ok": 1})
                 elif self.path == "/api/unmark_renamed": self.send(unmark_renamed())
+                elif self.path == "/api/unmark_songs":
+                    n = 0
+                    for p_ in body.get("paths", []):
+                        try:
+                            if os.path.exists(p_) and song_state(p_) != "1": mark(p_, ""); n += 1
+                        except Exception: log_exc("unmark")
+                    try: _cl.clear()
+                    except Exception: pass
+                    self.send({"ok": n})
                 elif self.path == "/api/setdir":
                     r = set_dir(body["which"], body["path"], body.get("move")); self.send(r if isinstance(r, dict) else {"ok": 1})
                 else: self.send({}, 404)
@@ -2784,8 +2810,15 @@ const R=D.filter(d=>d.rn),skips=[...SK,...R.filter(d=>d.rv&&!d.rc).map(d=>d.of)]
 pop('<div style="font-size:18px;font-weight:500">Renaming songs</div><div style="color:var(--muted);margin-top:12px;font-size:14px">Moving files…</div>');
 const moves=R.filter(d=>!d.rc&&!d.rv&&d.ap).map(d=>({src:d.ap,new:d.new})),r=await api('/api/rename_apply',{edits,skips,rechecks,moves});if(r&&r.undo){UNDO.push({k:'s'});while(UNDO.length>5)UNDO.shift();undoSave()}dropRn();page=null;renderPage();ps.clear();md.style.display='none';
 if(r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());await load();return}
-setTab(0);m=0;vf=1;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),msgs=[];if(r.ok||!r.updated)msgs.push(sg(r.ok)+' renamed');warmDisc(R.map(d=>d.a));if(r.updated)msgs.push(sg(r.updated)+' updated');if(r.failed>0)msgs.push(sg(r.failed)+' failed');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}await toasts(msgs);await review()};
+setTab(0);m=0;vf=1;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),msgs=[];if(r.ok||!r.updated)msgs.push(sg(r.ok)+' renamed');warmDisc(R.map(d=>d.a));if(r.updated)msgs.push(sg(r.updated)+' updated');if(r.failed>0)msgs.push(sg(r.failed)+' failed');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}await toasts(msgs);if(r.fl&&r.fl.length)failPop(r.fl);else await review()};
 $('rc').onclick=()=>{webStop();discard();pn.style.display='none';cur=-1;ps.clear();dropRn();page=null;renderPage();render();toast('Rename canceled')};
+/* after renaming: the songs that could not be renamed, with the reason, and what to do with them */
+function failPop(fl){const rows=fl.map(x=>'<div style="padding:8px 0;border-bottom:.5px solid var(--border)"><div style="font-size:14px;word-break:break-word">'+esc(x.name)+'</div><div style="font-size:12px;color:var(--muted);margin-top:2px">'+esc(x.why||'')+'</div></div>').join('');
+  pop('<div style="font-size:18px;font-weight:600">'+fl.length+(fl.length==1?' song':' songs')+' could not be renamed</div><div style="color:var(--muted);font-size:13px;margin:6px 0 8px">They were not marked as renamed.</div><div style="max-height:40vh;overflow:auto">'+rows+'</div><div style="display:flex;flex-direction:column;gap:8px;margin-top:14px"><button class="bsv" id="fp1" style="width:100%;flex:none">Try again</button><button class="bt" id="fp2" style="width:100%">Go through them one by one</button><button class="bt" id="fp3" style="width:100%">Keep them as before</button></div>');
+  const P=fl.map(x=>x.path),close=()=>{md.style.display='none'};
+  $('fp1').onclick=async()=>{close();await api('/api/unmark_songs',{paths:P});await load();quick()};
+  $('fp2').onclick=async()=>{close();await review()};
+  $('fp3').onclick=async()=>{close();await api('/api/unmark_songs',{paths:P});await load();toast('Kept as before')}}
 async function review(){const r=await api('/api/review_list',{});if(r.error){pop('<div>Review list failed:</div><div style="color:var(--muted);font-size:13px;margin-top:8px;word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(r.moved)toast(r.moved+(r.moved==1?' song':' songs')+' moved to To review');if(!REV.length){plAfterAsk();return}let ri=0;
 const end=async()=>{await api('/api/review_done',{});md.style.display='none';await load();toast('Review finished');plNeed=1;plAfterAsk()};
 const next=()=>{ri++;if(ri>=REV.length)end();else show()};
