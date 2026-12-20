@@ -28,7 +28,7 @@ window.ANIM={
   topbar:{
     follow:1,           // 1 = the bar moves exactly as fast as the list (2 = twice as fast, 0.5 = half as fast)
     showIfVisible:0.5,  // let go with at least this much of the bar visible and it opens fully; with less it hides
-    tabBarMs:600,       // how long the top bar takes to grow / shrink when you change tab
+    tabBarMs:450,       // how long the top bar takes to grow / shrink when you change tab
     settleMs:110,       // how long after you stop scrolling before it finishes opening / hiding
     snapMs:220          // how long that last slide takes
   },

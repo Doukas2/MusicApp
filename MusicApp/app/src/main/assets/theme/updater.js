@@ -39,7 +39,11 @@ window.UPDATER=(function(){
   window.addEventListener('load',function(){var ob=window.androidBack;window.androidBack=function(){if(locked)return true;return ob?ob():false}});
 
   /* ---- is the person busy? (then the update waits) ---- */
-  ['touchstart','pointerdown','keydown','input'].forEach(function(n){document.addEventListener(n,function(){lastTouch=Date.now()},true)});
+  /* using the app after a pause (a minute without touching it) counts as opening it again: check for an update then */
+  var IDLE_GAP=60000;
+  function wake(){if(busy||downloading||locked||!inApp())return;if(pend){schedule();return}if(Date.now()-lastCheck>IDLE_GAP)check(false)}
+  ['touchstart','pointerdown','keydown','input'].forEach(function(n){document.addEventListener(n,function(){var gap=Date.now()-lastTouch;lastTouch=Date.now();if(gap>IDLE_GAP&&gap<1e11)wake()},true)});
+  window.addEventListener('focus',function(){setTimeout(wake,300)});window.addEventListener('pageshow',function(){setTimeout(wake,300)});
   function shown(id){var e=g(id);return !!(e&&e.style.display&&e.style.display!=='none')}
   function idle(){
     try{if(typeof page!=='undefined'&&page)return false}catch(e){}
@@ -136,7 +140,7 @@ window.UPDATER=(function(){
       if(waitPath){var p=waitPath,ok=true;try{if(Android.canInstallApps)ok=!!Android.canInstallApps()}catch(e){}
         if(ok)setTimeout(function(){if(waitPath===p)after(p,false)},400);return}
       if(pend&&!locked&&!downloading){schedule();return}
-      if(!busy&&!pend&&Date.now()-lastCheck>120000)check(false)})}
+      wake()})}
   window.addEventListener('load',start);
   return{check:check,info:info,section:section,bind:bind,start:start}
 })();
