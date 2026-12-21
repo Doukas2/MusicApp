@@ -609,6 +609,17 @@ def patched(srcdir=None):
     src = src.replace("Check the name, or run 'termux-setup-storage' and tap Allow.", "Check the folder name, and that the app has file access.")
     # every title the cleaner writes (file name and tag) follows the title rule
     src = src.replace("def label(title, artists):\n    return f\"{title} - {', '.join(artists)}\"", "_TC = None\ndef label(title, artists):\n    return f\"{_TC(title) if _TC else title} - {', '.join(artists)}\"")
+    # a song whose new name is already taken by another copy of the same song: not a failure, the two are merged (see dup_resolve)
+    src = src.replace("""    if os.path.exists(dest) and not same:
+        print("        skipped: a song with that name already exists")
+        return False""", """    if os.path.exists(dest) and not same:
+        _r = _DUP(src, dest) if _DUP else False
+        if _r is True: return True
+        if _r != "go":
+            print("        skipped: a song with that name already exists")
+            return False""")
+    src = src.replace('                kind, why = "review", "a song with that name already exists"', '                if not _DUP: kind, why = "review", "a song with that name already exists"')
+    src = "_DUP = None\n" + src
     return src
 
 def _load_cleaner(argv, srcdir=None):
@@ -617,6 +628,7 @@ def _load_cleaner(argv, srcdir=None):
     try: exec(compile(patched(srcdir), "cleaner.py", "exec"), mod.__dict__)
     finally: sys.argv = old
     mod._TC = title_fix
+    mod._DUP = dup_resolve
     mod.run_scan = media_scan
     _orig_decide = mod.decide
     def _decide(stem, known, idx, mode="auto", path=None):
@@ -726,7 +738,8 @@ def _read_song_raw(p):
 def _scan_raw(folder=None):
     out, seen = [], set()
     for base in ([folder] if folder else actives()):
-        for root, _, files in os.walk(base):
+        for root, dns, files in os.walk(base):
+            dns[:] = [x for x in dns if os.path.abspath(os.path.join(root, x)) != os.path.abspath(trash_dir())]   # songs in the Trash are not part of the library
             for fn in files:
                 p = os.path.join(root, fn)
                 if fn.rsplit(".", 1)[-1].lower() in CFG["types"] and p not in seen: seen.add(p); out.append(read_song(p))
@@ -806,12 +819,13 @@ def rename_one(srcdir):
     todo = [f for f in audio_in(srcdir) if f.lower().endswith((".mp3", ".m4a", ".flac", ".ogg")) and not song_state(os.path.join(srcdir, f))]
     if not todo: return {"ok": 0, "failed": 0}
     before = sum(1 for f in audio_in(srcdir) if song_state(os.path.join(srcdir, f)) == "1")
+    DUPN[0] = 0
     r = run_cleaner(srcdir, ["--go"])
     tail = "\n".join((r.stdout + "\n" + r.stderr).strip().splitlines()[-6:])
     if r.returncode != 0: return {"error": "The cleaner stopped with an error:\n" + tail}
     after = sum(1 for f in audio_in(srcdir) if song_state(os.path.join(srcdir, f)) == "1")
-    ok = max(0, after - before)
-    return {"ok": ok, "failed": max(0, len(todo) - ok), "tail": tail, "fl": failed_list(srcdir, r.stdout)}
+    dn = DUPN[0]; ok = max(0, after - before) + dn
+    return {"ok": ok, "failed": max(0, len(todo) - ok), "tail": tail, "fl": failed_list(srcdir, r.stdout), "dups": dn}
 
 def failed_list(srcdir, out):
     """The songs the cleaner could not rename, with the reason. None of them gets the 'renamed' tag
@@ -833,14 +847,14 @@ def failed_list(srcdir, out):
 def quick_rename():
     if not cleaner_ok():
         return {"error": "music_cleaner.py not found in Termux home folder"}
-    ok = failed = 0; err = None; tail = ""; fl = []
+    ok = failed = dups = 0; err = None; tail = ""; fl = []
     for s in sources():
         r = rename_one(s)
         if "error" in r: err = err or r["error"]; continue
-        ok += r["ok"]; failed += r["failed"]; tail = r.get("tail", tail); fl += r.get("fl", [])
+        ok += r["ok"]; failed += r["failed"]; dups += r.get("dups", 0); tail = r.get("tail", tail); fl += r.get("fl", [])
     if ok == 0 and failed == 0:
         return {"error": err or "There are no songs to rename in the selected folders.\n" + "\n".join(sources())}
-    return {"ok": ok, "failed": failed, "fl": fl}
+    return {"ok": ok, "failed": failed, "fl": fl, "dups": dups}
 
 UNDO_J = []        # the last 5 rename actions, newest last (kept on disk too, so closing the app does not lose them)
 UNDO_FILE = APP_DIR + "/undo_journal.json"
@@ -981,6 +995,230 @@ def state_songs(state):
             if read_song(p).get("ma") == state: out.append(p)
         except Exception: pass
     return out
+
+# ---------------------------------------------------------------- Trash and duplicates
+TRASH_DAYS = 15
+DUPN = [0]
+def trash_dir(): return APP_DIR + "/Trash"
+def trash_load():
+    try: return json.load(open(trash_dir() + "/trash.json", encoding="utf-8"))
+    except Exception: return {}
+def trash_save(j):
+    try:
+        os.makedirs(trash_dir(), exist_ok=True)
+        t = trash_dir() + "/trash.json"
+        with open(t + ".tmp", "w", encoding="utf-8") as f: json.dump(j, f)
+        os.replace(t + ".tmp", t)
+        nm = trash_dir() + "/.nomedia"
+        if not os.path.exists(nm): open(nm, "w").close()          # the phone's gallery/music apps do not list the Trash
+    except Exception: log_exc("trash file")
+
+def to_trash(p, why=""):
+    """Moves a song into the Trash folder (kept 15 days, then deleted). Returns its name there, or None."""
+    try:
+        d = trash_dir(); os.makedirs(d, exist_ok=True)
+        j = trash_load(); base = os.path.basename(p); stem, ext = os.path.splitext(base); name = base; n = 1
+        while os.path.exists(os.path.join(d, name)) or name in j: n += 1; name = "%s (%d)%s" % (stem, n, ext)
+        try: info = read_song(p)
+        except Exception: info = {}
+        shutil.move(p, os.path.join(d, name))
+        j[name] = {"orig": p, "at": time.time(), "title": info.get("title", ""), "artist": info.get("artist", ""), "len": info.get("len", ""), "why": why}
+        trash_save(j); TAGC.pop(p, None)
+        return name
+    except Exception: log_exc("move to trash"); return None
+
+def trash_purge():
+    j = trash_load(); now = time.time(); ch = False
+    for name, e in list(j.items()):
+        fp = os.path.join(trash_dir(), name)
+        if not os.path.exists(fp): del j[name]; ch = True; continue
+        if now - e.get("at", now) > TRASH_DAYS * 86400:
+            try: os.remove(fp)
+            except Exception: pass
+            del j[name]; ch = True
+    if ch: trash_save(j)
+
+def trash_list():
+    trash_purge(); j = trash_load(); now = time.time(); out = []
+    for n, e in j.items():
+        out.append({"name": n, "title": e.get("title") or n, "artist": e.get("artist", ""), "len": e.get("len", ""),
+                    "days": max(0, int(TRASH_DAYS - (now - e.get("at", now)) / 86400 + 0.999)), "at": e.get("at", 0)})
+    out.sort(key=lambda x: -x["at"])
+    return {"items": out}
+
+def trash_recover(names):
+    """A recovered song goes back to the folder it came from, without the 'renamed' tag, so it shows up in the rename list again."""
+    j = trash_load(); back = 0
+    for n in names:
+        e = j.get(n); fp = os.path.join(trash_dir(), n)
+        if not e or not os.path.exists(fp): continue
+        try:
+            folder = os.path.dirname(e.get("orig", ""))
+            if not folder or not os.path.isdir(folder): folder = (sources() or [CFG["dest"]])[0]
+            base = os.path.basename(e.get("orig", "")) or n; stem, ext = os.path.splitext(base); t = os.path.join(folder, base); k = 1
+            while os.path.exists(t): k += 1; t = os.path.join(folder, "%s (%d)%s" % (stem, k, ext))
+            shutil.move(fp, t)
+            try: mark(t, "")
+            except Exception: pass
+            del j[n]; back += 1
+        except Exception: log_exc("recover from trash")
+    trash_save(j)
+    try: _cl.clear()
+    except Exception: pass
+    return {"ok": back}
+
+def trash_delete(names):
+    j = trash_load(); n_ = 0
+    for n in names:
+        if n in j:
+            try: os.remove(os.path.join(trash_dir(), n))
+            except Exception: pass
+            del j[n]; n_ += 1
+    trash_save(j)
+    return {"ok": n_}
+
+_TAGK = ("title", "artist", "album", "genre", "year", "track")
+def has_cover(p):
+    try: return bool(get_art(p)[0])
+    except Exception: return False
+
+def info_score(p):
+    """How much a song carries: every filled tag counts one, a photo outweighs all of them together."""
+    try: d = read_song(p)
+    except Exception: return 0
+    return sum(1 for k in _TAGK if str(d.get(k, "")).strip()) + (100 if has_cover(p) else 0)
+
+def fill_from(main, others, skip=()):
+    """The tags (and the photo) the main song lacks are copied from the other copies. Anything listed in skip is not copied."""
+    m = read_song(main); add = {}
+    for k in _TAGK:
+        if k in skip or str(m.get(k, "")).strip(): continue
+        for o in others:
+            try: v = str(read_song(o).get(k, "")).strip()
+            except Exception: v = ""
+            if v: add[k] = v; break
+    if add: write_tags(main, add)
+    if "cover" not in skip and not has_cover(main):
+        for o in others:
+            data = get_art(o)[0]
+            if data:
+                try: set_cover(main, data)
+                except Exception: log_exc("copy photo")
+                break
+    TAGC.pop(main, None)
+
+def dup_resolve(src, dest):
+    """The new name of a song is already taken by a copy of it. The copy with more info stays (it also gets the tags the other has and it lacks),
+    the other goes to the Trash. True = nothing left to do, "go" = go on and give the song its new name, False = could not."""
+    try:
+        if not (os.path.exists(src) and os.path.exists(dest)): return False
+        if info_score(dest) >= info_score(src):
+            fill_from(dest, [src]); mark(dest, "1")
+            if to_trash(src, "same name") is None: return False
+            try: pl_remap([(src, dest)])
+            except Exception: pass
+            DUPN[0] += 1
+            return True
+        fill_from(src, [dest])
+        if to_trash(dest, "same name") is None: return False
+        DUPN[0] += 1
+        return "go"
+    except Exception: log_exc("duplicate at renaming"); return False
+
+def _split_artists(s): return [x for x in (_split_names(s) if s else [])]
+def _dup_keys(d):
+    """(title key, [artist keys]) of a song as if it were already renamed: 'Title - Artist, Artist'."""
+    t = str(d.get("title") or ""); a = str(d.get("artist") or "")
+    stem = os.path.splitext(os.path.basename(d["path"]))[0]
+    if not t.strip(): t = stem
+    head, sep, tail = t.rpartition(" - ")
+    names = []
+    if sep and head.strip(): t = head; names += _split_names(tail)
+    elif not a.strip() and " - " in stem: h2, _, t2 = stem.rpartition(" - "); t = h2; names += _split_names(t2)
+    names += _split_names(a)
+    t = re.sub(r"\(.*?\)|\[.*?\]", " ", t)
+    keys = []
+    for n in names:
+        k = wkey(n)
+        if k and k not in keys: keys.append(k)
+    return wkey(t), keys
+
+def dup_pairs(a, b):
+    """Similarity of two songs from 0 to 1: the title and the artists (any one artist counts, the order does not matter)."""
+    ta, aa = a; tb, ab = b
+    if not ta or not tb: return 0.0
+    if abs(len(ta) - len(tb)) > max(2, int(0.15 * max(len(ta), len(tb)))): return 0.0
+    if ta == tb: ts = 1.0
+    else:
+        m = difflib.SequenceMatcher(None, ta, tb)
+        if m.real_quick_ratio() < .88 or m.quick_ratio() < .88: return 0.0
+        ts = m.ratio()
+    if ts < .8: return 0.0
+    if not aa or not ab: return 0.0
+    if set(aa) & set(ab): as_ = 1.0
+    else:
+        as_ = 0.0
+        for x in aa:
+            for y in ab:
+                if abs(len(x) - len(y)) <= 3: as_ = max(as_, difflib.SequenceMatcher(None, x, y).ratio())
+    if as_ < .8: return 0.0
+    return (ts + as_) / 2
+
+def dup_find(only=None):
+    """Groups of songs that are (nearly) the same song. The first of each group is the one with the most info or a photo."""
+    only = set(only) if only else None
+    songs = []
+    for p in lib_files():
+        try: d = read_song(p)
+        except Exception: continue
+        if only is None or d["path"] in only: songs.append(d)
+    keys = [_dup_keys(d) for d in songs]
+    n = len(songs); par = list(range(n)); score = {}
+    def find(x):
+        while par[x] != x: par[x] = par[par[x]]; x = par[x]
+        return x
+    order = sorted(range(n), key=lambda i: keys[i][0])
+    for ii in range(n):
+        i = order[ii]
+        for jj in range(ii + 1, n):
+            j = order[jj]
+            if keys[j][0][:1] != keys[i][0][:1] and keys[j][0][:2] != keys[i][0][:2]:
+                if len(keys[i][0]) > 4: continue
+            if dup_pairs(keys[i], keys[j]) >= .9:
+                a_, b_ = find(i), find(j)
+                if a_ != b_: par[b_] = a_
+    groups = {}
+    for i in range(n): groups.setdefault(find(i), []).append(i)
+    out = []
+    for g in groups.values():
+        if len(g) < 2: continue
+        ps = sorted(g, key=lambda i: -info_score(songs[i]["path"]))
+        mp = songs[ps[0]]["path"]; cv = ""
+        if not has_cover(mp):
+            for i in ps[1:]:
+                if has_cover(songs[i]["path"]): cv = songs[i]["path"]; break
+        out.append({"main": mp, "others": [songs[i]["path"] for i in ps[1:]], "cv": cv})
+    out.sort(key=lambda x: str(os.path.basename(x["main"])).lower())
+    return {"groups": out}
+
+def dup_merge(groups):
+    """Merge: the main song keeps everything it has and gets the tags it lacks (except those you took off), the other copies go to the Trash."""
+    done = 0; gone = 0
+    for g in groups:
+        main = g.get("main"); others = [o for o in g.get("others", []) if os.path.exists(o) and o != main]
+        if not main or not os.path.exists(main) or not others: continue
+        try:
+            fill_from(main, others, set(g.get("skip", [])))
+            for o in others:
+                if to_trash(o, "duplicate") is not None:
+                    gone += 1
+                    try: pl_remap([(o, main)])
+                    except Exception: pass
+            done += 1
+        except Exception: log_exc("merge duplicates")
+    try: _cl.clear()
+    except Exception: pass
+    return {"ok": done, "trashed": gone}
 
 def unmark_renamed():
     """Takes the hidden 'renamed' tag off every song that has it."""
@@ -2224,6 +2462,11 @@ class H(BaseHTTPRequestHandler):
                     self.send(res)
                 elif self.path == "/api/cover": set_cover(body["path"], base64.b64decode(body["data"])); self.send({"ok": 1})
                 elif self.path == "/api/unmark_renamed": self.send(unmark_renamed())
+                elif self.path == "/api/trash_list": self.send(trash_list())
+                elif self.path == "/api/trash_recover": self.send(trash_recover(body.get("names", [])))
+                elif self.path == "/api/trash_delete": self.send(trash_delete(body.get("names", [])))
+                elif self.path == "/api/dup_find": self.send(dup_find(body.get("only")))
+                elif self.path == "/api/dup_merge": self.send(dup_merge(body.get("groups", [])))
                 elif self.path == "/api/mark_review":
                     n = 0
                     for p_ in body.get("paths", []):
@@ -2253,7 +2496,13 @@ html,body{margin:0;height:100%;background:var(--background)}
 .ph button{background:none;border:none;color:inherit;font:inherit;cursor:pointer}
 .hw{overflow:hidden;max-height:130px;transition:max-height .25s,opacity .2s;flex:none}.hw.h{max-height:0;opacity:0}
 .tabs{display:flex;gap:26px;white-space:nowrap;padding:16px 18px 6px;flex:none;align-items:baseline;overflow-x:auto;scrollbar-width:none;touch-action:pan-x}.tabs::-webkit-scrollbar{display:none}
-.tabs span{font-size:26px;font-weight:500;color:var(--tabs);cursor:pointer;flex:none;display:inline-block;transform-origin:50% 100%;will-change:transform}.tabs span:first-child{margin-left:auto}.tabs span:last-child{margin-right:auto}.tabs .on{color:var(--active)}
+.tabs span{font-size:26px;font-weight:500;color:var(--tabs);cursor:pointer;flex:none;display:inline-block;transform-origin:50% 100%;will-change:transform}.tabs span:first-child{margin-left:auto}.tabs span:last-child{margin-right:auto}.tabs .on{color:var(--active)}.tabs.sm{gap:22px}.tabs.sm span{font-size:21px}
+/* one font for a song in every list and in the preview, so a title with Greek and English letters is drawn by a single font */
+html .r[data-i] .t,html .tk .t,html .pn .v{font-family:var(--font-song)!important}html .r[data-i] .s{font-family:var(--font-artist)!important}
+.dck{width:24px;height:24px;border-radius:50%;border:2px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center;box-sizing:border-box;cursor:pointer}.dck.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.gh{padding:0 8px 8px}.gh b{display:block;font-size:16px;font-weight:600}.gh span{display:block;font-size:13px;color:var(--muted);line-height:1.4;margin-top:2px}
+.dg{background:var(--tile);border-radius:18px;padding:8px 6px 10px;margin:0 0 16px}.dg .dso{opacity:.85;padding-top:6px;padding-bottom:6px}.dg .dso .art{transform:scale(.8)}
+.v.inh{color:var(--muted);font-style:italic}.dmn{float:right;width:20px;height:20px;border-radius:50%;background:#ff5c5c;color:var(--background);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;margin-left:8px}
 .sr{display:flex;align-items:center;gap:8px;background:var(--search);border-radius:24px;padding:0 16px;margin:6px auto 0;width:min(88%,330px);flex:none;color:var(--search-text)}
 .sr input{flex:1;background:none;border:none;outline:none;color:var(--text);font-size:14px;padding:10px 0;min-width:0}.sr input::placeholder{color:var(--search-text)}
 .srt{display:flex;align-items:center;gap:8px;padding:8px 18px;font-size:13px;color:var(--muted);flex:none}
@@ -2434,9 +2683,9 @@ $('srI').innerHTML=ic('search',18);$('sbI').innerHTML=ic('sort',16);$('fup').inn
 const NM=["Date added","A–Z, then Α–Ω","Α–Ω, then A–Z"],F=[["Artist","a"],["Album","al"],["Album artist","aa"],["Genre","g"],["Length","len"],["Year","y"],["Track","tr"]],RO={len:1,f:1,p:1,sz:1,aa:1};
 const FM={MP3:'audio/mpeg',M4A:'audio/mp4',FLAC:'audio/flac',WAV:'audio/wav',OGG:'audio/ogg',AAC:'audio/aac',MP4:'video/mp4',MKV:'video/x-matroska'};
 /* the second word of each line is the icon file (in MusicApp/app/icons) that menu item uses; capitals, - and _ do not matter */
-const OPT=[["Quick rename","Rename"],["Add new artist","add-artist"],["Add songs to artist","Add_to_artist"],["Add entire albums to artist","view-list-as-albums"],["Create new album","Add_album"],["Edit album","Rename"],["Add songs to this artist","Add_to_artist"],["Export song names","music"],["Create new playlist","Create_Playlist"],["Edit playlist","Rename"],["Import playlist","Import_Playlist"],["Export playlist","Export_Playlist"],["Merge artists","Merge_Artists"],["Missing songs by artist","Missing_Artist"],["Update albums","Update_Albums"],["Undo","undo"],["Auto update date","refresh"]];
+const OPT=[["Quick rename","Rename"],["Add new artist","add-artist"],["Add songs to artist","Add_to_artist"],["Add entire albums to artist","view-list-as-albums"],["Create new album","Add_album"],["Edit album","Rename"],["Add songs to this artist","Add_to_artist"],["Export song names","music"],["Create new playlist","Create_Playlist"],["Edit playlist","Rename"],["Import playlist","Import_Playlist"],["Export playlist","Export_Playlist"],["Merge artists","Merge_Artists"],["Missing songs by artist","Missing_Artist"],["Update albums","Update_Albums"],["Undo","undo"],["Auto update date","refresh"],["Delete duplicates","trash"]];ICD.trash="data:image/svg+xml;utf8,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>');
 OPT.forEach(o=>icLoad(o[1]));['Album_View_1','Album_View_2','check','refresh','music','undo'].forEach(icLoad);
-const SHOW=[[0,16,2,1,4,8,13,15],[1,2,12,13,15],[4,14,15],[1],[6,12,13],[2,4,8],[8,10,11,15]];
+const SHOW=[[0,16,17,2,1,4,8,13,15],[1,2,12,13,15],[4,14,15],[1],[6,12,13],[2,4,8],[8,10,11,15]];
 let D=[],ST={types:[],all:[],scan:'',dest:'',folders:[],active:[]},m=0,tab=0,cur=-1,pend={},page=null,q='',msOn=false,msel=new Set(),ps=new Set(),kid=0,vf=0,SK=[],artV=Date.now();
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),get=(i,f)=>(i===cur&&f in pend)?pend[f]:D[i][f];
 const gr=x=>/[\u0370-\u03ff]/.test((x.t||'')[0]||''),open=()=>pn.style.display=='block',stem=f=>String(f||'').replace(/\.[^.]+$/,'');
@@ -2464,13 +2713,13 @@ const G2L={α:'a',β:'v',γ:'g',δ:'d',ε:'e',ζ:'z',η:'i',θ:'th',ι:'i',κ:'k
 function skel(s){let x=nz(s).replace(/ου/g,'u').replace(/μπ/g,'b').replace(/ντ/g,'d').replace(/γγ/g,'ng').replace(/τσ/g,'ts').replace(/αυ/g,'av').replace(/ευ/g,'ev').replace(/[α-ω]/g,c=>G2L[c]||c);x=x.replace(/ph/g,'f').replace(/th/g,'t').replace(/kh|ch/g,'x').replace(/ou/g,'u').replace(/ei|oi|ee|ii|y/g,'i').replace(/w/g,'v').replace(/[^a-z0-9]/g,'').replace(/(.)\1+/g,'$1');return x}
 let DYM=[];const fz=(a,s)=>{if(!s)return[];const k=skel(s);return k.length>=3?a.filter(x=>{const tx=x.t+' '+(x.s||'');return !nz(tx).includes(nz(s))&&skel(tx).includes(k)}):[]};
 function ord(a,mm){if(!mm)return a;const L=a.filter(x=>!gr(x)).sort((x,y)=>x.t.localeCompare(y.t,'en',{sensitivity:'base'})),G=a.filter(gr).sort((x,y)=>x.t.localeCompare(y.t,'el',{sensitivity:'base'})),g=L.length&&G.length?[{gap:1}]:[];return mm==1?[...L,...g,...G]:[...G,...g,...L]}
-const tagQ=()=>tab==0&&/^(rename|renamed|tag|tagged)$/i.test((q||'').trim());   /* typing one of these words shows only the songs with the 'renamed' tag */
-function items(){let a;if(tagQ()){DYM=[];return ord(D.map((d,i)=>({t:d.t,i})).filter(x=>!D[x.i].rn&&D[x.i].ma=='1'),m)}if(tab==0)a=D.map((d,i)=>({t:d.t,i})).filter(x=>!D[x.i].rn);else if(tab==1)a=artists();else if(tab==4)a=plRows();else a=albs().map(o=>({t:o.n,s:o.s,p:o.p}));DYM=q?ord(fz(a,q),m):[];return ord(flt(a,q),m)}
+let tagF=false;const tagQ=()=>tab==0&&tagF;   /* typing one of these words shows only the songs with the 'renamed' tag */
+function items(){let a;if(tab==0){a=D.map((d,i)=>({t:d.t,i})).filter(x=>!D[x.i].rn&&(!tagF||D[x.i].ma=='1'))}else if(tab==1)a=artists();else if(tab==4)a=plRows();else a=albs().map(o=>({t:o.n,s:o.s,p:o.p}));DYM=q?ord(fz(a,q),m):[];return ord(flt(a,q),m)}
 let ALBV=false;try{ALBV=localStorage.getItem('albview')=='1'}catch(e){}
 function render(){$('plv').style.display=tab==2?'flex':'none';$('plv').innerHTML=ic(ALBV?'Album_View_2':'Album_View_1',18);$('plv').style.background=ALBV?'var(--highlight)':'';$('fc').style.display=(vf||tagQ())?'':'none';$('fc').innerHTML=(tagQ()?'Renamed':esc((ST.dest||'').split('/').pop()))+' '+ic('x',12,'currentColor');if(tab==5){renderDl();return}if(tab==3){renderSet();rs0();return}const a=items();const rowX=x=>x.gap?'<div style="height:120px"></div>':tab==0?rowH(x.i):'<div class="r" data-n="'+encodeURIComponent(x.t)+'">'+tl(0,x.p)+'<div style="min-width:0"><div class="t '+(tab==1?'f-artist':'f-album')+(tab==2?' wrap':'')+'">'+esc(x.t)+'</div><div class="s">'+esc(x.s)+'</div></div></div>',rowA=x=>{if(x.gap)return rowX(x);const L=D.map((d,i)=>i).filter(i=>!D[i].rn&&D[i].al===x.t).sort((p,q)=>(parseInt(D[p].tr)||999)-(parseInt(D[q].tr)||999));return'<div class="ab2"><div class="r" data-n="'+encodeURIComponent(x.t)+'" style="flex-direction:column;align-items:center;justify-content:center;gap:0;padding:12px 10px"><div class="art xl">'+ic('music',36)+img(x.p)+'</div><div class="an" style="padding:8px 0 0;font-size:18px;text-align:center">'+esc(x.t)+'</div><div class="aa" style="margin:2px 0 0;font-size:12px;text-align:center">'+esc(x.s)+'</div></div>'+L.map(i=>'<div class="tk"><div class="nm" style="width:34px">'+(parseInt(D[i].tr)||'')+'</div><div style="flex:1;min-width:0"><div class="t" style="font-size:16px">'+esc(baseT(D[i].t))+'</div></div></div>').join('')+'</div><div style="height:22px"></div>'},dy=DYM.filter(x=>!x.gap);
 ls.innerHTML=(tab==4&&SYN?SYNB:'')+(ghostMax?a.slice(0,ghostMax):a).map(tab==2&&ALBV?rowA:rowX).join('')+(dy.length?'<div id="dym">'+(a.length?'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>':'')+'<div style="color:var(--muted);font-size:13px;padding:0 6px 8px">Did you mean this?</div>'+dy.map(rowX).join('')+'</div>':'')+(a.length||dy.length?'':q?'<div style="padding:30px 12px;color:var(--muted);font-size:14px">No results</div>':tab==4?PLEMPTY:'<div style="padding:30px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs found in<br>'+esc(vf?ST.dest:ST.scan)+'<br><br>Pull down to refresh, or choose another folder in Settings.</div>');$('cnt').textContent=msOn?msel.size+(msel.size==1?' song selected':' songs selected'):a.filter(x=>!x.gap).length+[' songs',' artists',' albums','',' playlists'][tab];$('sl').textContent=NM[m];lmap=null;rs0();ftPos()}
 const srow=(n,nm)=>'<div class="sw" data-w="'+n+'">'+ic('folder',22)+'<div style="min-width:0"><div>'+nm+'</div><div class="s" style="word-break:break-all">'+esc(ST[n])+'</div></div></div>';
-function renderSet(){const st=ls.scrollTop;ls.innerHTML='<div style="padding:4px 8px 0">'+THEME.html()+'<div class="sh" style="margin-top:30px">Songs and folders</div><div class="s" style="margin:0 0 10px">Folders with songs</div><div class="grid">'+(ST.folders||[]).map(p=>{const on=(ST.active||[]).includes(p);return'<div class="gt'+(on?' on':'')+'" data-fp="'+esc(p)+'"><span class="gx" data-rm="'+esc(p)+'">'+ic('x',12,'currentColor')+'</span><div class="gtn">'+esc(p.split('/').pop()||p)+'</div><div class="gts">'+esc(p.replace('/storage/emulated/0','Internal storage'))+'</div>'+(on?'<div class="gck">'+ic('check',16)+'</div>':'')+'</div>'}).join('')+'<div class="gt add" data-add="1">'+ic('plus',22)+'<span style="margin-left:6px">Add folder</span></div></div><div class="nt">Tap folders to choose which ones are shown. Songs from all the selected folders appear together.</div><div class="sh" style="margin-top:30px">Renaming</div><button class="bt" id="rnset" style="width:100%;flex:none;padding:12px 0">After renaming</button><div class="nt">Choose whether renamed songs are moved to a dedicated folder.</div>'+(()=>{const n=D.filter(d=>!d.rn&&d.ma=='1').length;return'<div class="ck'+(n?' on':'')+'" id="rntag" style="margin-top:16px"><div class="bx">'+(n?CHK:'')+'</div>Songs carry the "renamed" tag</div><div class="nt">'+(n?n+(n==1?' song has':' songs have')+' the tag. Untick the box to take it off every song.':'No song has the tag. It is added the moment a song is renamed.')+'</div>'})()+'<div class="sh" style="margin-top:30px">More</div><button class="bt" id="adv" style="width:100%;flex:none;padding:12px 0">Advanced settings</button><div class="nt">Music and playlist folders, song file types, online services and updates.</div><div style="height:60px"></div></div>';ls.scrollTop=st;ftPos()}
+function renderSet(){const st=ls.scrollTop;ls.innerHTML='<div style="padding:4px 8px 0">'+THEME.html()+'<div class="sh" style="margin-top:30px">Songs and folders</div><div class="s" style="margin:0 0 10px">Folders with songs</div><div class="grid">'+(ST.folders||[]).map(p=>{const on=(ST.active||[]).includes(p);return'<div class="gt'+(on?' on':'')+'" data-fp="'+esc(p)+'"><span class="gx" data-rm="'+esc(p)+'">'+ic('x',12,'currentColor')+'</span><div class="gtn">'+esc(p.split('/').pop()||p)+'</div><div class="gts">'+esc(p.replace('/storage/emulated/0','Internal storage'))+'</div>'+(on?'<div class="gck">'+ic('check',16)+'</div>':'')+'</div>'}).join('')+'<div class="gt add" data-add="1">'+ic('plus',22)+'<span style="margin-left:6px">Add folder</span></div></div><div class="nt">Tap folders to choose which ones are shown. Songs from all the selected folders appear together.</div><div class="sh" style="margin-top:30px">Renaming</div><button class="bt" id="rnset" style="width:100%;flex:none;padding:12px 0">After renaming</button><div class="nt">Choose whether renamed songs are moved to a dedicated folder.</div>'+(()=>{const n=D.filter(d=>!d.rn&&d.ma=='1').length;return'<div class="ck'+(n?' on':'')+'" id="rntag" style="margin-top:16px"><div class="bx">'+(n?CHK:'')+'</div>Songs carry the "renamed" tag</div><div class="nt">'+(n?n+(n==1?' song has':' songs have')+' the tag. Untick the box to take it off every song.':'No song has the tag. It is added the moment a song is renamed.')+'</div>'})()+'<div class="sh" style="margin-top:30px">More</div><button class="bt" id="trs" style="width:100%;flex:none;padding:12px 0;margin-bottom:10px;display:flex;align-items:center;justify-content:center;gap:8px">'+ic('trash',20)+'Trash</button><div class="nt" style="margin-top:0;margin-bottom:16px">Songs removed as duplicates stay here for 15 days. You can bring them back.</div><button class="bt" id="adv" style="width:100%;flex:none;padding:12px 0">Advanced settings</button><div class="nt">Music and playlist folders, song file types, online services and updates.</div><div style="height:60px"></div></div>';ls.scrollTop=st;ftPos()}
 function chooseFolder(w){pop('<div style="font-size:18px;font-weight:500;margin-bottom:6px">Choose folder</div><button class="bsv" style="width:100%;margin-top:10px;flex:none" id="c1">Choose a folder</button><button class="bc" style="width:100%;margin-top:10px;flex:none" id="c2">Browse inside the app</button><button class="bc" style="width:100%;margin-top:10px;flex:none;border-color:transparent" id="c3">Cancel</button>',()=>{$('c3').onclick=()=>md.style.display='none';$('c2').onclick=()=>browse(w,ST[w]);$('c1').onclick=async()=>{pop('<div style="font-size:18px">Opening the folder picker…</div><div style="color:var(--muted);margin-top:10px;font-size:14px">Choose a folder, then tap Use this folder.</div>');const r=await api('/api/pick',{which:w});if(r.path){md.style.display='none';ST[w]=r.path;await load()}else pop('<div style="word-break:break-word">'+esc(r.error||'No folder chosen')+'</div><button class="bsv" style="width:100%;margin-top:14px;flex:none" id="c4">Browse inside the app instead</button><button class="bc" style="width:100%;margin-top:10px;flex:none" onclick="$(\'md\').style.display=\'none\'">Cancel</button>',()=>$('c4').onclick=()=>browse(w,ST[w]))}})}
 let fw='scan',fcur='';
 async function browse(w,p){const r=await api('/api/ls?path='+encodeURIComponent(p||''));if(r.error){pop('<div>'+esc(r.error)+'</div>'+okb());return}fw=w;fcur=r.path;md.style.display='none';$('ftl').textContent=({scan:'Scan folder',dest:'Destination folder',review_now:'Review now folder',to_review:'To review folder',playlists:'Playlists folder',covers:'Album covers folder'})[w]||'Folder';$('fth').textContent=r.path;$('ffl').innerHTML=r.dirs.map(d=>'<div class="fr" data-f="'+esc(d)+'">'+ic('folder',22)+esc(d)+'</div>').join('')||'<div class="fr" style="color:var(--muted)">No subfolders</div>';$('fp').style.display='flex'}
@@ -2499,10 +2748,12 @@ const base0=a;a=ord(flt(a,page.q),page.m);const dyl=page.q?ord(fz(base0,page.q),
 l.innerHTML=a.map(x=>{if(x.dymHead)return(x.first?'':'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>')+'<div style="color:var(--muted);font-size:13px;padding:0 6px 8px">Did you mean this?</div>';if(x.gap)return'<div style="height:120px"></div>';if(kd=='a')return albBlock(x.t,alIds(x.t))+'<div style="height:22px"></div>';let on,att,sub,p;
 if(kd=='a'){on=allSel(alIds(x.t));att='data-a="'+encodeURIComponent(x.t)+'"';sub=x.s;p=x.p}else if(kd=='r'){on=allSel(arIds(x.t));att='data-pkar="'+encodeURIComponent(x.t)+'"';sub=x.s;p=x.p}else if(kd=='p'){on=page.selP.has(x.t);att='data-pkpl="'+encodeURIComponent(x.t)+'"';sub=x.s;p=x.p}else{on=page.sel.has(x.i);att='data-p="'+x.i+'"';sub=D[x.i].a;p=D[x.i].p}
 return'<div class="r'+(on?' sel':'')+'" '+att+'>'+tl(on,p)+'<div style="min-width:0"><div class="t'+(kd=='a'?' wrap':'')+'">'+esc(x.t)+'</div><div class="s">'+esc(sub)+'</div></div></div>'}).join('')+'<div style="height:100px"></div>';l.scrollTop=st;lmap=null;$('pc2').textContent=a.filter(x=>!x.gap&&!x.dymHead&&!x.dym).length+{s:' songs',a:' albums',r:' artists',p:' playlists'}[kd]}
-function renderPage(){const k=page&&page.k;chkSync();rb.style.display=k=='rn'&&!ps.size?'flex':'none';$('pk').style.display=k=='rn'&&ps.size?'flex':'none';$('pkn').textContent=ps.size+' selected';$('pka').style.display=k=='rn'&&ps.size==1?'':'none';xb.style.display=(k=='pk'||k=='ed'||k=='ped'||k=='dt'||(k=='mg'&&(!page.mode||page.mode=='merge'))||(k=='ms'&&(page.sel.size||page.selA.size)))?'flex':'none';if(k=='mg')$('xn').textContent='Next';if(k=='dt')$('xn').textContent='Continue';if(k=='ms')$('xn').textContent='Next';$('eb').style.display=k=='pll'&&page.mode=='export'&&page.psel.size?'flex':'none';if(k=='pll')$('ebn').textContent=page.psel.size+' selected';fabU();if(!page){pg.style.display='none';return}const ids=D.map((d,i)=>i),bk='<div class="bk" id="bk" role="button" aria-label="Back">'+ic('go-back',28)+'</div>';let h;
+function renderPage(){const k=page&&page.k;chkSync();rb.style.display=k=='rn'&&!ps.size?'flex':'none';$('pk').style.display=k=='rn'&&ps.size?'flex':'none';$('pkn').textContent=ps.size+' selected';$('pka').style.display=k=='rn'&&ps.size==1?'':'none';xb.style.display=(k=='du'&&page.gr.length||k=='tr'&&page.sel.size||k=='pk'||k=='ed'||k=='ped'||k=='dt'||(k=='mg'&&(!page.mode||page.mode=='merge'))||(k=='ms'&&(page.sel.size||page.selA.size)))?'flex':'none';if(k=='mg')$('xn').textContent='Next';if(k=='dt')$('xn').textContent='Continue';if(k=='du')$('xn').textContent='Merge';if(k=='tr')$('xn').textContent='Recover ('+page.sel.size+')';if(k=='ms')$('xn').textContent='Next';$('eb').style.display=k=='pll'&&page.mode=='export'&&page.psel.size?'flex':'none';if(k=='pll')$('ebn').textContent=page.psel.size+' selected';fabU();if(!page){pg.style.display='none';return}const ids=D.map((d,i)=>i),bk='<div class="bk" id="bk" role="button" aria-label="Back">'+ic('go-back',28)+'</div>';let h;
 if(k=='pl'||k=='pll'||k=='ped'){h=plPage(k,bk)}
-else if(k=='dt'){const L=page.rt?page.un:page.ch,rowD=x=>{const d=D[x.i];return'<div class="r" style="cursor:default">'+tl(0,d.p)+'<div style="min-width:0;flex:1"><div class="t">'+esc(d.t)+'</div><div class="s">'+esc(d.a||'')+'</div></div>'+(x.y?'<div style="text-align:right;font-size:13px;white-space:nowrap;padding-right:6px"><div style="color:var(--muted)">'+(x.old||'none')+'</div><div style="color:var(--accent)">&rarr; '+x.y+'</div></div>':'')+'</div>'};h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs" style="padding:0"><span data-dtt="0" class="'+(page.rt?'':'on')+'">Changed ('+page.ch.length+')</span><span data-dtt="1" class="'+(page.rt?'on':'')+'">Not changed ('+page.un.length+')</span></div></div><div class="pl" style="padding:8px 10px">'+(L.length?L.map(rowD).join(''):'<div style="padding:24px 12px;color:var(--muted);font-size:14px">'+(page.rt?'Every song got a date.':'No dates were found.')+'</div>')+'<div style="height:100px"></div></div>'}
-else if(k=='rn'){h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs" style="padding:0"><span data-rt="0" class="'+(page.rt?'':'on')+'">Renamed songs</span><span data-rt="1" class="'+(page.rt?'on':'')+'">To review ('+(page.rev||[]).length+')</span></div></div>'+(page.rt?'':'<div class="srt"><span id="rcnt">'+ids.filter(i=>D[i].rn).length+(ids.filter(i=>D[i].rn).length==1?' song':' songs')+'</span><button id="psb" style="margin-left:auto">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button></div>')+'<div class="pl" id="pkl" style="padding:0 10px">'+(page.rt?rnReview():(()=>{const rr=ids.filter(i=>D[i].rn),so=a=>ord(a.map(i=>({t:D[i].t,i})),page.m).map(x=>x.gap?x:x.i),LR=x=>x.gap?'<div style="height:120px"></div>':rowH(x),nw=so(rr.filter(i=>!D[i].rc&&!D[i].web)),rcs=so(rr.filter(i=>D[i].rc)),wbs=so(rr.filter(i=>D[i].web&&!D[i].rc));if(!rr.length)return'<div style="padding:24px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs need renaming.</div>';return nw.map(LR).join('')+(nw.length&&rcs.length?'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>':'')+rcs.map(LR).join('')+(wbs.length?'<div style="height:120px"></div><div style="font-size:13px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;padding:0 8px 12px">Songs found online</div>'+wbs.map(LR).join(''):'')})())+'<div style="height:100px"></div></div>'}
+else if(k=='tr'){h='<div class="hd">'+bk+'<div class="pt">Trash</div></div><div class="pl" style="padding:0 10px"><div class="nt" style="margin:0 8px 14px">Songs stay here for 15 days and are then deleted for good. Tick the songs you want back and press Recover. They return to their folder as songs that still need renaming.</div>'+(page.items.length?page.items.map(x=>'<div class="r" data-tr="'+encodeURIComponent(x.name)+'" style="gap:12px"><div class="dck'+(page.sel.has(x.name)?' on':'')+'">'+(page.sel.has(x.name)?ic('check',16):'')+'</div><div style="min-width:0;flex:1"><div class="t f-song">'+esc(x.title)+'</div><div class="s f-artist">'+esc(x.artist)+'</div></div><div style="font-size:12px;color:var(--muted);white-space:nowrap;padding-right:6px">'+x.days+(x.days==1?' day left':' days left')+'</div></div>').join(''):'<div style="padding:24px 12px;color:var(--muted);font-size:14px">The Trash is empty.</div>')+'<div style="height:100px"></div></div>'}
+else if(k=='du'){const G=page.gr,rowM=(i,c)=>'<div class="r'+(c?'':' dso')+'" '+(c?'data-dm="':'data-do="')+(c?'':'')+c+'" style="gap:10px;cursor:pointer">'+tl(0,D[i].p)+'<div style="min-width:0;flex:1"><div class="t f-song">'+esc(D[i].t)+'</div><div class="s f-artist">'+esc(D[i].a||'')+(D[i].al?' · '+esc(D[i].al):'')+'</div></div></div>';h='<div class="hd">'+bk+'<div class="pt">Duplicates ('+G.length+')</div>'+(page.sel.size?'<div id="dxr" role="button" aria-label="Remove from the list" style="margin-left:auto;width:40px;height:40px;border-radius:50%;background:#ff5c5c;display:flex;align-items:center;justify-content:center;color:var(--background);cursor:pointer">'+ic('minus',22)+'</div>':'')+'</div><div class="pl" style="padding:0 10px"><div class="nt" style="margin:0 8px 14px">The best copy of each song is on top. Tick the pairs you do not want to merge and press the red minus to take them off the list. Merge keeps the top song, gives it the tags it lacks and moves the others to the Trash.</div>'+G.map((g,n)=>'<div class="dg"><div style="display:flex;align-items:center;gap:6px"><div style="flex:1;min-width:0">'+rowM(g.m,n+'" data-dmi="'+g.m)+'</div><div class="dck'+(page.sel.has(n)?' on':'')+'" data-gs="'+n+'" style="margin-right:8px">'+(page.sel.has(n)?ic('check',16):'')+'</div></div>'+g.o.map(i=>rowM(i,0).replace('data-do="0"','data-do="'+n+':'+i+'"')).join('')+'</div>').join('')+'<div style="height:100px"></div></div>'}
+else if(k=='dt'){const L=page.rt?page.un:page.ch,rowD=x=>{const d=D[x.i];return'<div class="r" style="cursor:default">'+tl(0,d.p)+'<div style="min-width:0;flex:1"><div class="t">'+esc(d.t)+'</div><div class="s">'+esc(d.a||'')+'</div></div>'+(x.y?'<div style="text-align:right;font-size:13px;white-space:nowrap;padding-right:6px"><div style="color:var(--muted)">'+(x.old||'none')+'</div><div style="color:var(--accent)">&rarr; '+x.y+'</div></div>':'')+'</div>'};h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs sm" style="padding:0"><span data-dtt="0" class="'+(page.rt?'':'on')+'">Changed ('+page.ch.length+')</span><span data-dtt="1" class="'+(page.rt?'on':'')+'">Not changed ('+page.un.length+')</span></div></div><div class="pl" style="padding:8px 10px">'+(L.length?L.map(rowD).join(''):'<div style="padding:24px 12px;color:var(--muted);font-size:14px">'+(page.rt?'Every song got a date.':'No dates were found.')+'</div>')+'<div style="height:100px"></div></div>'}
+else if(k=='rn'){h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs sm" style="padding:0"><span data-rt="0" class="'+(page.rt?'':'on')+'">Renamed songs</span><span data-rt="1" class="'+(page.rt?'on':'')+'">To review ('+(()=>{const g=revRows();return g.fail.length+g.tg.length})()+')</span></div></div>'+(page.rt?'':'<div class="srt"><span id="rcnt">'+ids.filter(i=>D[i].rn).length+(ids.filter(i=>D[i].rn).length==1?' song':' songs')+'</span><button id="psb" style="margin-left:auto">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button></div>')+'<div class="pl" id="pkl" style="padding:0 10px">'+(page.rt?rnReview():(()=>{const rr=ids.filter(i=>D[i].rn),so=a=>ord(a.map(i=>({t:D[i].t,i})),page.m).map(x=>x.gap?x:x.i),LR=x=>x.gap?'<div style="height:120px"></div>':rowH(x),nw=so(rr.filter(i=>!D[i].rc&&!D[i].web)),rcs=so(rr.filter(i=>D[i].rc)),wbs=so(rr.filter(i=>D[i].web&&!D[i].rc));if(!rr.length)return'<div style="padding:24px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs need renaming.</div>';return nw.map(LR).join('')+(nw.length&&rcs.length?'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>':'')+rcs.map(LR).join('')+(wbs.length?'<div style="height:120px"></div><div style="font-size:13px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;padding:0 8px 12px">Songs found online</div>'+wbs.map(LR).join(''):'')})())+'<div style="height:100px"></div></div>'}
 else if(k=='pk'){$('xn').textContent=page.mode=='pladd'||page.mode=='simpick'?'Add':page.mode=='simseed'?'Search':page.target!==undefined?'Save':'Next';const so=page.mode=='to'||page.mode=='alb',hd=page.mode=='simseed'?'<div class="pt">Find songs similar to…</div>':page.mode=='simpick'?'<div class="pt">Similar songs</div>':PLM()?'<div class="tabs" style="padding:0">'+['Songs','Artists'].map((n,j)=>'<span data-sub="'+j+'" class="'+(page.sub==j?'on':'')+'">'+n+'</span>').join('')+'</div>':page.mode=='albums'?'<div class="pt">Albums</div>':so?'<div class="pt">Songs</div>':'<div class="tabs" style="padding:0"><span data-sub="0" class="'+(page.sub==0?'on':'')+'">Songs</span><span data-sub="1" class="'+(page.sub==1?'on':'')+'">Albums</span></div>';h=page.open?'<div class="hd ov">'+bk+'</div><div class="pl ov" id="pkl" style="padding:64px 10px 0"></div>':'<div class="hd" style="justify-content:center;padding-bottom:0">'+hd+'</div>'+SR(page.q,'pq')+'<div class="srt"><button id="psb">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button><span style="margin-left:auto" id="pc2"></span></div><div class="pl" id="pkl" style="padding:0 10px"></div>'}
 else if(k=='pa'){h=simpleHd(bk,'Choose an artist')}
 else if(k=='mg'){h=simpleHd(bk,page.mode=='miss'?'Missing songs: choose an artist':page.mode=='auto'?'Auto create: choose an artist':'Merge artists')}
@@ -2521,7 +2772,7 @@ function sync(){bar.style.display=Object.keys(pend).length?'flex':'none';mn.styl
 function stash(){if(cur>=0&&D[cur]&&D[cur].rn){if(Object.keys(pend).length)D[cur].dr={...pend};else delete D[cur].dr}}
 function discard(real){if(real){if(cur>=0&&D[cur])delete D[cur].dr}else if(open())stash();pend={};sync()}
 function chkSync(){if(page&&page.chk&&!D.some(d=>d.rn&&d.dr))page.chk=0;$('rs').textContent=page&&page.chk?'Save all changes':(page&&page.retry?'Try again':'Save')}
-function closeP(){discard();pn.style.display='none';render();if(page)rp()}
+function closeP(){dupC=null;discard();pn.style.display='none';render();if(page)rp()}
 function pick(i){if(open()&&i===cur){closeP();return}if(open())discard();openP(i)}
 async function persist(list){const ch=(list||D).filter(d=>d.p&&d._o&&['t','a','al','g','y','tr'].some(k=>d[k]!==d._o[k]));if(!ch.length)return true;const r=await api('/api/tags_bulk',{items:ch.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return false}undoPush(ch);ch.forEach(d=>d._o=snap(d));return true}
 const UNDO=(()=>{try{return JSON.parse(localStorage.getItem('retag_undo')||'[]').slice(-5)}catch(e){return[]}})();
@@ -2548,7 +2799,7 @@ function openEd(n){const L=D.map((d,i)=>i).filter(i=>!D[i].rn&&D[i].al===n).sort
 async function saveEd(){const p=page,L=[];let art=p.tags.a||p.t0.a;if(!art&&p.rows.length)art=D[p.rows[0].i].a||'';p.rows.forEach(r=>{const d=D[r.i];d.al=p.name;d.tr=/^\d+$/.test(r.num||'')?r.num:'';d.t=r.t;['g','y'].forEach(x=>{if(p.tags[x]!==p.t0[x])d[x]=p.tags[x]});if(art){if(d.a!==art||!/ - /.test(d.t))setArtist(d,art)}else d.a='';L.push(d)});if(!await persist(L))return;if(p.photo){for(const d of L)await setCover(d.p,p.photo);artV=Date.now()}toast('Album saved');if(p.isNew){page=null;renderPage();setTab(2);render();go({k:'al',n:p.name})}else{page=p.prev;page.n=p.name;renderPage();render()}}
 function commit(d,v){const p=page;if(d=='name')p.name=v;else if(d in p.tags)p.tags[d]=v;else{const r=p.rows.find(x=>x.k==d.slice(1));if(!r)return;if(d[0]=='t'){r.t=v;r.edited=1}else if(v!==r.num){r.num=v;r.typed=1;if(p.k=='ped'){p.rows.sort((a,b)=>(parseFloat(a.num)||1e9)-(parseFloat(b.num)||1e9)||(b.typed?1:0)-(a.typed?1:0));plRenum(p)}else p.rows.sort((a,b)=>(parseFloat(a.num)||1e9)-(parseFloat(b.num)||1e9));rp()}}}
 let noC=0,plong=0,plt=null,pp=[0,0];
-pg.onclick=e=>{if(plong){plong=0;return}if(noC)return;if(page&&page.k=='ed'&&!page.isNew&&e.target.closest('#delAlb')){delAlbumAsk();return}if(e.target.closest('#rmv')){page.k=='pl'?removeFromPl():removeFromAlbum();return}
+pg.onclick=e=>{if(plong){plong=0;return}if(noC)return;if(page&&(page.k=='du'||page.k=='tr')&&pgDupClick(e))return;if(page&&page.k=='ed'&&!page.isNew&&e.target.closest('#delAlb')){delAlbumAsk();return}if(e.target.closest('#rmv')){page.k=='pl'?removeFromPl():removeFromAlbum();return}
 if(page&&page.k=='ped'&&plEdClick(e))return;if(e.target.closest('#bk')&&page&&page.k=='pk'&&page.open){page.open=null;renderPage();return}
 if(e.target.closest('#bk')){asel.clear();if(!msOn)mb.style.display='none';page=page.prev||null;renderPage();return}
 if(page&&page.k=='ms'){const c=e.target.closest('[data-m]');if(c){msAct(c.dataset.m);return}}
@@ -2562,7 +2813,7 @@ if(e.target.closest('#psb')){page.m=(page.m+1)%3;$('psl').textContent=NM[page.m]
 const s=e.target.closest('[data-sub]');if(s){page.sub=+s.dataset.sub;renderPage();return}
 const p=e.target.closest('[data-p]');if(p){const i=+p.dataset.p;if(page.mode=='simseed'&&!page.sel.has(i)){page.sel.clear();page.ord=[]}togSel(page.sel,i,'s:'+i);page.open?fillDetail():fillPk();return}
 const a=e.target.closest('[data-a]');if(a){const n=decodeURIComponent(a.dataset.a);page.open={k:'al',n};renderPage();return}
-const rtb=e.target.closest('[data-rt]');if(rtb){page.rt=+rtb.dataset.rt;renderPage();return}const dtb=e.target.closest('[data-dtt]');if(dtb&&page.k=='dt'){page.rt=+dtb.dataset.dtt;renderPage();return}
+const rtb=e.target.closest('[data-rt]');if(rtb&&page){page.rt=+rtb.dataset.rt;renderPage();return}const dtb=e.target.closest('[data-dtt]');if(dtb&&page&&page.k=='dt'){page.rt=+dtb.dataset.dtt;renderPage();return}
 if(e.target.closest('#rtry')){rnRetry();return}
 const pall=e.target.closest('[data-pall]');if(pall){togAll(pall.dataset.pall.split(',').filter(Boolean).map(Number));page.open?fillDetail():fillPk();return}
 const pkr=e.target.closest('[data-pkar]');if(pkr){const n=decodeURIComponent(pkr.dataset.pkar);page.open={k:'ar',n};renderPage();return}
@@ -2586,16 +2837,16 @@ let alt=null,ap0=[0,0];
 pg.addEventListener('pointerdown',e=>{const t=e.target.closest('.tk[data-i]');if(!t||!page||(page.k!='al'&&page.k!='pl'))return;ap0=[e.clientX,e.clientY];alt=setTimeout(()=>{alt=null;plong=1;if(open()){discard();pn.style.display='none'}asel.add(+t.dataset.i);mb.style.display='flex';fabU();rp()},350)});
 pg.addEventListener('pointermove',e=>{if(alt&&Math.hypot(e.clientX-ap0[0],e.clientY-ap0[1])>8){clearTimeout(alt);alt=null}});
 ['pointerup','pointercancel'].forEach(n=>pg.addEventListener(n,()=>{clearTimeout(alt);alt=null}));
-let qT=null;$('q').oninput=e=>{q=e.target.value;clearTimeout(qT);qT=setTimeout(render,120)};
+let qT=null,qW=null;const tagConv=()=>{clearTimeout(qW);if(tab==0&&/^(rename|renamed|tag|tagged)$/i.test((q||'').trim())){tagF=true;q='';$('q').value='';render()}};$('q').oninput=e=>{q=e.target.value;clearTimeout(qT);qT=setTimeout(render,120);clearTimeout(qW);qW=setTimeout(tagConv,1200)};$('q').addEventListener('keydown',e=>{if(e.key=='Enter')tagConv()});$('q').addEventListener('blur',tagConv);
 $('xc').onclick=()=>{if(page.k=='ms'){page.sel.clear();page.selA.clear();rp();return}const k=page.k,md2=page.mode;page=(k=='ed'&&!page.isNew)||(k=='ped'&&!page.isNew)||md2=='to'||md2=='add'||md2=='pladd'||md2=='simseed'||md2=='simpick'?page.prev:null;renderPage();toast('Canceled')};
-$('xn').onclick=async()=>{if(page.k=='ms'){msNext();return}if(page.k=='mg'){mergeNext();return}if(page.k=='ed'){saveEd();return}if(page.k=='dt'){dtApply();return}if(page.k=='ped'){savePlEd();return}if(page.mode=='simseed'){simSearch();return}if(page.mode=='simpick'){simAdd();return}if(PLM()){plPicked();return}if(!page.sel.size&&!page.selA.size){toast('Select a song first');return}const mo=page.mode;
+$('xn').onclick=async()=>{if(page.k=='ms'){msNext();return}if(page.k=='mg'){mergeNext();return}if(page.k=='ed'){saveEd();return}if(page.k=='dt'){dtApply();return}if(page.k=='du'){dupMerge();return}if(page.k=='tr'){trRecover();return}if(page.k=='ped'){savePlEd();return}if(page.mode=='simseed'){simSearch();return}if(page.mode=='simpick'){simAdd();return}if(PLM()){plPicked();return}if(!page.sel.size&&!page.selA.size){toast('Select a song first');return}const mo=page.mode;
 if(mo=='alb'){openNew(page.name,page.photo,[...page.sel]);return}
 if(mo=='add'){const ed=page.prev,idx=new Set(page.sel);D.forEach((d,i)=>{if(page.selA.has(d.al))idx.add(i)});const ex=new Set(ed.rows.map(r=>r.i));const art=ed.tags.a||ed.t0.a||(ed.rows.length?D[ed.rows[0].i].a:'');[...idx].filter(i=>!ex.has(i)).forEach(i=>{const r=mk(i,String(ed.rows.length+1));if(art){const dd=D[i],pp=dd.t.lastIndexOf(' - '),tr=pp>0?dd.t.slice(pp+3).split(', '):[''];tr[0]=art;r.t=(pp>0?dd.t.slice(0,pp):dd.t)+' - '+tr.join(', ')}ed.rows.push(r)});page=ed;renderPage();return}
 if(page.target===undefined){go({k:'pa'});return}
 if(mo=='to'){const L=apply(page,page.target);await persist(L);const n=page.prev.n;page=page.prev;renderPage();render();toast(msg(L.length,n))}else finish(page,page.target)};
 function fld(i,k,f){const d=D[i],v=f=='p'?(d.rn?ST.dest+'/'+d.new:d.p):f=='sz'?d.sz:f=='aa'?(get(i,'al')?get(i,'a'):''):get(i,f);return'<div class="k">'+k+'</div><div class="v" data-f="'+f+'"'+(RO[f]?' style="color:'+(f=='p'?'inherit':'var(--muted)')+'"':' data-e="1"')+'>'+esc(v)+'</div>'}
 function prevSec(d){return'<div style="height:22px"></div><div style="border-top:.5px solid var(--separator)"></div><div class="k">Previous title</div><div class="v" id="prv" style="cursor:pointer;margin-top:4px">'+esc(d.old)+'</div><button class="bsv" id="prs" style="display:none;width:100%;margin-top:14px;flex:none">Save</button>'}
-function openP(i){cur=i;const d=D[i];if(d.rn&&d.dr&&!Object.keys(pend).length)pend={...d.dr};pn.innerHTML='<div style="position:sticky;top:0;height:0;z-index:7"><div id="cx" role="button" aria-label="Close" style="position:absolute;right:-4px;top:10px;color:#fff;padding:6px;cursor:pointer;filter:drop-shadow(0 0 3px rgba(0,0,0,.6))">'+ic('x',24)+'</div></div><div id="pimg" class="pa">'+ic('music',48)+img(d.p||d.ap)+'</div><div class="v tl" data-f="t" data-e="1">'+esc(get(i,'t'))+'</div>'+F.map(x=>fld(i,x[0],x[1])).join('')+'<div style="height:26px"></div><div style="border-top:.5px solid var(--separator)"></div>'+fld(i,'Format','f')+fld(i,'Size','sz')+fld(i,'Location','p')+(d.rn?prevSec(d):'')+'<div style="height:110px"></div>';pn.style.display='block';sync();render();if(page)rp();$('cx').onclick=closeP}
+function openP(i){cur=i;const d=D[i];if(d.rn&&d.dr&&!Object.keys(pend).length)pend={...d.dr};pn.innerHTML='<div style="position:sticky;top:0;height:0;z-index:7"><div id="cx" role="button" aria-label="Close" style="position:absolute;right:-4px;top:10px;color:#fff;padding:6px;cursor:pointer;filter:drop-shadow(0 0 3px rgba(0,0,0,.6))">'+ic('x',24)+'</div></div><div id="pimg" class="pa">'+ic('music',48)+img(d.p||d.ap)+'</div><div class="v tl" data-f="t" data-e="1">'+esc(get(i,'t'))+'</div>'+F.map(x=>fld(i,x[0],x[1])).join('')+'<div style="height:26px"></div><div style="border-top:.5px solid var(--separator)"></div>'+(d.rn?'':'<div class="k">Renamed</div><div class="v" id="rnT" style="cursor:pointer">'+(d.ma=='1'?'Yes':'No')+'</div>')+fld(i,'Format','f')+fld(i,'Size','sz')+fld(i,'Location','p')+(d.rn?prevSec(d):'')+'<div style="height:110px"></div>';pn.style.display='block';sync();render();if(page)rp();$('cx').onclick=closeP;if(dupX())dupPanel(i);if($('rnT'))$('rnT').onclick=async()=>{const x=D[i],on=x.ma=='1';await api('/api/mark',{path:x.p,state:on?'':'1'});x.ma=on?'':'1';$('rnT').textContent=on?'No':'Yes';render();toast(on?'Renamed tag removed':'Marked as renamed')}}
 let lng=0,lt=null,lp0=[0,0];
 ls.addEventListener('pointerdown',e=>{const r=e.target.closest('.r[data-i]');if(!r||tab!=0)return;lp0=[e.clientX,e.clientY];lt=setTimeout(()=>{lt=null;lng=1;enterMs(+r.dataset.i)},350)});
 ls.addEventListener('pointermove',e=>{if(lt&&Math.hypot(e.clientX-lp0[0],e.clientY-lp0[1])>8){clearTimeout(lt);lt=null}});
@@ -2606,7 +2857,7 @@ else if(rm){const p=rm.dataset.rm;ST.folders=ST.folders.filter(x=>x!==p);ST.acti
 else if(fp){const p=fp.dataset.fp,on=ST.active.includes(p);if(on&&ST.active.length==1){toast('Keep at least one folder selected');return}ST.active=on?ST.active.filter(x=>x!==p):[...ST.active,p];api('/api/settings',{active:ST.active}).then(()=>load())}
 else if(ad)chooseFolder('scan');else if(w)chooseFolder(w.dataset.w);return}if(lng){lng=0;return}const r=e.target.closest('.r');if(!r)return;if(r.dataset.i!==undefined){const i=+r.dataset.i;if(msOn){msel.has(i)?msel.delete(i):msel.add(i);if(!msel.size)exitMs();else{msRow(r,i);cntMs()}}else pick(i)}else go({k:tab==1?'ar':tab==4?'pl':'al',n:decodeURIComponent(r.dataset.n)})};
 $('mc').onclick=()=>{if(asel.size)exitAs();else exitMs()};
-pn.onclick=e=>{if(e.target.closest('#pimg')){const d=D[cur];if(d.rn){toast('You can change the photo after the songs are renamed');return}pickPhoto(async c=>{const r=await setCover(d.p,c);if(r.error){pop('<div>'+esc(r.error)+'</div>'+okb());return}artV=Date.now();const i=cur;cur=-1;openP(i);toast('Photo updated')});return}
+pn.onclick=e=>{if(dupX()&&dupX().role=='sec'){const v=e.target.closest('.v');if(v){const t=v.textContent.trim();if(t&&t!='-'&&t!='–'){copyTxt(t);toast('Copied')}}return}const dn=e.target.closest('[data-dmn]');if(dn&&dupX()){page.gr[dupX().g].skip.add(dn.dataset.dmn);toast('This will not be copied');const i=cur;cur=-1;openP(i);return}if(e.target.closest('#pimg')){const d=D[cur];if(d.rn){toast('You can change the photo after the songs are renamed');return}pickPhoto(async c=>{const r=await setCover(d.p,c);if(r.error){pop('<div>'+esc(r.error)+'</div>'+okb());return}artV=Date.now();const i=cur;cur=-1;openP(i);toast('Photo updated')});return}
 if(e.target.closest('#prv')){const p=$('prv'),on=p.classList.toggle('hl');$('prs').style.display=on?'block':'none';return}
 if(e.target.closest('#prs')){const i=cur;D[i].t=D[i].old;D[i].a='';D[i].rv=1;cur=-1;openP(i);toast('This song will keep its original name');return}
 const v=e.target.closest('.v[data-e]');if(!v||v.isContentEditable)return;v.contentEditable='true';v.focus();const r=document.createRange();r.selectNodeContents(v);r.collapse(false);const s=getSelection();s.removeAllRanges();s.addRange(r)};
@@ -2659,9 +2910,9 @@ function goTab(t,hist){discard();if(msOn)exitMs();if(hist&&t!==tab){tabHist=tabH
 $('tb').onclick=e=>{const s=e.target.closest('span');if(!s)return;pagerGo(+s.dataset.t)};
 $('sb').onclick=()=>{m=(m+1)%3;render()};
 $('plv').onclick=()=>{ALBV=!ALBV;try{localStorage.setItem('albview',ALBV?'1':'0')}catch(e){}render()};
-$('fc').onclick=async()=>{if(tagQ()){q='';$('q').value='';render();return}vf=0;await load();toast('Showing the scan folder')};
+$('fc').onclick=async()=>{if(tagQ()){tagF=false;render();return}vf=0;await load();toast('Showing the scan folder')};
 fab.onclick=()=>{const k0=page&&page.k;if(k0=='al'){openEd(page.n);return}if(k0=='pl'){openPlEd(page.n);return}if(mn.style.display=='block'){mn.style.display='none';return}const k=k0=='pa'?3:k0=='ar'?4:msOn?5:tab==4?6:tab;mn.style.bottom=(msOn&&!page?144:84)+'px';mn.innerHTML=SHOW[k].map(i=>'<div class="mi" data-i="'+i+'">'+ic(OPT[i][1],24)+OPT[i][0]+'</div>').join('');mn.style.display='block'};
-mn.onclick=e=>{const o=e.target.closest('.mi');if(!o)return;qoUntil=Date.now()+2500;mn.style.display='none';const i=+o.dataset.i;if(i==0)quick();else if(i==1)addArtist();else if(i==2){if(msOn)go({k:'pa',src:{sel:new Set(msel),selA:new Set()}});else go(np({k:'pk',mode:'songs'}))}else if(i==3)go(np({k:'pk',mode:'albums',sub:1}));else if(i==4){if(msOn)newAlbum();else autoOrManual()}else if(i==5)go({k:'el'});else if(i==6)go(np({k:'pk',mode:'to',target:page.n}));else if(i==7)exportNames();else if(i==8){if(msOn)plAsk(n=>{const sl=[...msel];exitMs();openNewPl(n,sl)});else createPl()}else if(i==9)editPlPick();else if(i==10)importPl();else if(i==11)exportPlPick();else if(i==12)mergeArtists();else if(i==13)mergeArtists('miss');else if(i==14)updList();else if(i==15)undoLast();else if(i==16)dateScan()};
+mn.onclick=e=>{const o=e.target.closest('.mi');if(!o)return;qoUntil=Date.now()+2500;mn.style.display='none';const i=+o.dataset.i;if(i==0)quick();else if(i==1)addArtist();else if(i==2){if(msOn)go({k:'pa',src:{sel:new Set(msel),selA:new Set()}});else go(np({k:'pk',mode:'songs'}))}else if(i==3)go(np({k:'pk',mode:'albums',sub:1}));else if(i==4){if(msOn)newAlbum();else autoOrManual()}else if(i==17)dupStart();else if(i==5)go({k:'el'});else if(i==6)go(np({k:'pk',mode:'to',target:page.n}));else if(i==7)exportNames();else if(i==8){if(msOn)plAsk(n=>{const sl=[...msel];exitMs();openNewPl(n,sl)});else createPl()}else if(i==9)editPlPick();else if(i==10)importPl();else if(i==11)exportPlPick();else if(i==12)mergeArtists();else if(i==13)mergeArtists('miss');else if(i==14)updList();else if(i==15)undoLast();else if(i==16)dateScan()};
 const baseT=t=>{t=String(t||'');const i=t.lastIndexOf(' - ');return(i>0?t.slice(0,i):t).replace(/\(.*?\)|\[.*?\]/g,'').trim()};
 const sameT=(a,b)=>{const x=skel(baseT(a)),y=skel(baseT(b));return !!x&&!!y&&(x==y||(x.length>=6&&y.length>=6&&(x.includes(y)||y.includes(x))))};
 const songsOf=n=>D.map((d,i)=>i).filter(i=>{const d=D[i];if(d.rn)return false;const k=skel(n),t=String(d.t||''),j=t.lastIndexOf(' - ');return skel(d.a||'')==k||(j>0&&t.slice(j+3).split(', ').some(x=>skel(x)==k))});
@@ -2862,9 +3113,29 @@ const R=D.filter(d=>d.rn),skips=[...SK,...R.filter(d=>d.rv&&!d.rc).map(d=>d.of)]
 pop('<div style="font-size:18px;font-weight:500">Renaming songs</div><div style="color:var(--muted);margin-top:12px;font-size:14px">Moving files…</div>');
 const moves=R.filter(d=>!d.rc&&!d.rv&&d.ap).map(d=>({src:d.ap,new:d.new})),only=page&&page.scope?[...R.filter(d=>!d.rc&&d.of).map(d=>d.of),...(page.rev||[]).map(x=>String(x.path||'').split('/').pop())]:undefined,r=await api('/api/rename_apply',{edits,skips,rechecks,moves,only});if(r&&r.undo){UNDO.push({k:'s'});while(UNDO.length>5)UNDO.shift();undoSave()}dropRn();page=null;renderPage();ps.clear();md.style.display='none';
 if(r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());await load();return}
-setTab(0);m=0;vf=0;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),msgs=[];if(r.ok||!r.updated)msgs.push(sg(r.ok)+' renamed');warmDisc(R.map(d=>d.a));if(r.updated)msgs.push(sg(r.updated)+' updated');if(r.failed>0)msgs.push(sg(r.failed)+' failed');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}await toasts(msgs);if(r.fl&&r.fl.length)retryList(r.fl);else await review()};
+setTab(0);m=0;vf=0;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),msgs=[];if(r.ok||!r.updated)msgs.push(sg(r.ok)+' successfully renamed');warmDisc(R.map(d=>d.a));if(r.updated)msgs.push(sg(r.updated)+' updated');if(r.dups)msgs.push(r.dups+(r.dups==1?' duplicate':' duplicates')+' moved to the Trash');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}if(r.fl&&r.fl.length){retryList(r.fl)}else{await toasts(msgs);await review()}};
 $('rc').onclick=()=>{if(page&&page.retry)api('/api/mark_review',{paths:page.retry});webStop();discard();pn.style.display='none';cur=-1;ps.clear();dropRn();page=null;renderPage();render();toast('Rename canceled')};
 /* after renaming: the songs that could not be renamed come back as a list like the quick rename list (Cancel / Try again); only these songs are in it */
+let dupC=null;const dupX=()=>dupC&&page&&page.k=='du'?dupC:null;
+function cpOld(t){const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;opacity:0;top:0';document.body.appendChild(a);a.select();try{document.execCommand('copy')}catch(e){}a.remove()}
+function copyTxt(t){try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).catch(()=>cpOld(t));return}}catch(e){}cpOld(t)}
+async function openTrash(){const r=await api('/api/trash_list',{});go({k:'tr',items:(r&&r.items)||[],sel:new Set()})}
+async function trRecover(){const names=[...page.sel];if(!names.length)return;const r=await api('/api/trash_recover',{names});page=null;renderPage();await load();toast((r&&r.ok||0)+((r&&r.ok)==1?' song is back. It will show up in the rename list':' songs are back. They will show up in the rename list'))}
+async function dupStart(){const sc=scopeSet(),L=D.filter(d=>!d.rn&&d.p&&(!sc||sc.has(d.p)));if(!L.length){toast('There are no songs to check');return}
+ const run=async()=>{pop('<div style="font-size:18px;font-weight:500">Looking for duplicates</div><div style="color:var(--muted);margin-top:12px;font-size:14px;line-height:1.45">Comparing titles and artists…</div>');const r=await api('/api/dup_find',{only:sc?[...sc]:null});md.style.display='none';if(!r||r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc((r&&r.error)||'Something went wrong')+'</div>'+okb());return}const by=pmap(),gr=[];(r.groups||[]).forEach(g=>{const m_=by.get(g.main),o=(g.others||[]).map(x=>by.get(x)).filter(x=>x!==undefined);if(m_!==undefined&&o.length)gr.push({m:m_,o,skip:new Set(),cv:g.cv||''})});if(!gr.length){toast('No duplicates found');return}go({k:'du',gr,sel:new Set()})};
+ if(!tagQ()&&L.some(d=>d.ma!='1')){pop('<div style="font-size:18px;font-weight:500">Delete duplicates</div><div style="font-size:14px;color:var(--muted);margin:12px 0 16px;line-height:1.5">This works best for songs that have already been renamed. It still checks every song you are looking at, renamed or not, and treats each one as if it had a title and an artist.</div><div style="display:flex;gap:10px"><button class="bc" id="dp1">Cancel</button><button class="bsv" id="dp2">Continue</button></div>',()=>{$('dp1').onclick=()=>{md.style.display='none'};$('dp2').onclick=()=>{md.style.display='none';run()}})}else run()}
+function dupMerge(){const G=page.gr,n=G.length,t=G.reduce((a,g)=>a+g.o.length,0);pop('<div style="text-align:center"><div style="font-size:18px;font-weight:500">Merge '+n+(n==1?' pair':' pairs')+'?</div><div style="font-size:14px;color:var(--muted);margin:12px 0 16px;line-height:1.5">The top song of each pair keeps its tags and gets the ones it lacks. '+t+(t==1?' extra copy goes':' extra copies go')+' to the Trash, where you can find '+(t==1?'it':'them')+' for 15 days.</div><button class="bsv" id="dm1" style="width:100%;margin-bottom:10px;flex:none">Merge</button><button class="bc" id="dm2" style="width:100%;flex:none">Cancel</button></div>',()=>{$('dm2').onclick=()=>{md.style.display='none'};$('dm1').onclick=async()=>{pn.style.display='none';cur=-1;pend={};const gs=G.map(g=>({main:D[g.m].p,others:g.o.map(i=>D[i].p),skip:[...g.skip]}));md.style.display='none';pop('<div style="font-size:18px;font-weight:500">Merging</div><div style="color:var(--muted);margin-top:12px;font-size:14px">Moving the extra copies to the Trash…</div>');const r=await api('/api/dup_merge',{groups:gs});md.style.display='none';page=null;renderPage();await load();toast(r&&r.error?r.error:(r.trashed||0)+((r.trashed||0)==1?' extra copy moved':' extra copies moved')+' to the Trash')}})}
+function pgDupClick(e){if(page.k=='tr'){const r=e.target.closest('[data-tr]');if(!r)return false;const n=decodeURIComponent(r.dataset.tr);page.sel.has(n)?page.sel.delete(n):page.sel.add(n);rp();return true}
+ const gs=e.target.closest('[data-gs]');if(gs){const n=+gs.dataset.gs;page.sel.has(n)?page.sel.delete(n):page.sel.add(n);rp();return true}
+ if(e.target.closest('#dxr')){page.gr=page.gr.filter((_,n)=>!page.sel.has(n));page.sel.clear();rp();return true}
+ const dm=e.target.closest('[data-dm]');if(dm){dupC={g:+dm.dataset.dm,role:'main'};cur=-1;openP(+dm.dataset.dmi);return true}
+ const dO=e.target.closest('[data-do]');if(dO){const [n,i]=dO.dataset.do.split(':');dupC={g:+n,role:'sec'};cur=-1;openP(+i);return true}
+ return false}
+function dupPanel(i){const c=dupX();if(!c)return;const g=page.gr[c.g];
+ if(c.role=='sec'){pn.querySelectorAll('[data-e]').forEach(x=>x.removeAttribute('data-e'));const rn=$('rnT');if(rn){rn.style.cursor='default';rn.id=''}const pi=$('pimg');if(pi)pi.insertAdjacentHTML('afterend','<div class="k" style="text-align:center;margin-top:12px">An extra copy. You can look at it: tap a value to copy it.</div>');return}
+ if(!g||g.m!==i)return;
+ ['a','al','g','y','tr'].forEach(f=>{if(g.skip.has(f))return;const el=pn.querySelector('[data-f="'+f+'"]');if(!el||String(get(i,f)||'').trim())return;const v=g.o.map(o=>D[o][f]).find(x=>x&&String(x).trim());if(!v)return;el.textContent=v;el.classList.add('inh');const k=el.previousElementSibling;if(k)k.insertAdjacentHTML('beforeend','<span class="dmn" data-dmn="'+f+'" role="button" aria-label="Do not copy this">'+ic('minus',14)+'</span>')});
+ if(g.cv&&!g.skip.has('cover')){const pi=$('pimg');if(pi){pi.insertAdjacentHTML('beforeend',img(g.cv));pi.insertAdjacentHTML('beforeend','<span class="dmn" data-dmn="cover" role="button" aria-label="Do not copy the photo" style="position:absolute;right:10px;bottom:10px;float:none;z-index:3;width:28px;height:28px">'+ic('minus',16)+'</span>')}}}
 async function retryList(fl){const P=new Set(fl.map(x=>x.path));await api('/api/unmark_songs',{paths:[...P]});await load();quick(P)}
 async function review(){const r=await api('/api/review_list',{});if(r.error){pop('<div>Review list failed:</div><div style="color:var(--muted);font-size:13px;margin-top:8px;word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(r.moved)toast(r.moved+(r.moved==1?' song':' songs')+' moved to To review');if(!REV.length){plAfterAsk();return}let ri=0;
 const end=async()=>{await api('/api/review_done',{});md.style.display='none';await load();toast('Review finished');plNeed=1;plAfterAsk()};
@@ -3310,12 +3581,16 @@ function advEdit(k){const lab=ADV.find(x=>x[0]==k)[1],cur=(ST.eff||{})[k]||'';
   $('ax1').onclick=advSet;$('ab').onclick=()=>chooseFolder(k);
   if($('ad'))$('ad').onclick=async()=>{const r=await api('/api/setdir',{which:k,path:''});if(r.error){$('aer').textContent=r.error;return}await advSet()};
   $('ax2').onclick=async()=>{const v=$('ap').value.trim();if(!v){$('aer').textContent='Enter a folder path';return}const r=await api('/api/setdir',{which:k,path:v,move:1});if(r.error){$('aer').textContent=r.error;return}toast('Saved');await load();await advSet()}})}
-ls.addEventListener('click',e=>{if(e.target.closest('#adv'))advSet();if(e.target.closest('#rnset'))setupAsk(1);if(e.target.closest('#rntag'))untagRenamed()});
+ls.addEventListener('click',e=>{if(e.target.closest('#adv'))advSet();if(e.target.closest('#rnset'))setupAsk(1);if(e.target.closest('#trs'))openTrash();if(e.target.closest('#rntag'))untagRenamed()});
 (function(){function show(m){try{if(window.Android&&Android.logError)Android.logError(m)}catch(e){}try{fetch('/api/log',{method:'POST',body:JSON.stringify({msg:m})})}catch(e){}let b=document.getElementById('crashbox');if(!b){b=document.createElement('div');b.id='crashbox';b.style.cssText='position:fixed;left:8px;right:8px;top:8px;z-index:99999;background:#5a1620;color:#fff;border-radius:12px;padding:12px;font:12px/1.35 monospace;max-height:50vh;overflow:auto;white-space:pre-wrap;word-break:break-word';document.body.appendChild(b)}b.textContent='Something went wrong (saved to the log file). Tap to close.\n\n'+m;b.onclick=()=>b.remove()}window.__crash=show;window.addEventListener('error',e=>{if(/ResizeObserver loop/.test(e.message||'')){e.stopImmediatePropagation();return}show((e.message||'error')+' at line '+(e.lineno||'?'))});window.addEventListener('unhandledrejection',e=>show('Promise error: '+((e.reason&&e.reason.message)||e.reason)));window.androidBack=function(){try{if(md.style.display=='flex'){md.style.display='none';return true}if(page&&page.prev){page=page.prev;mn.style.display='none';renderPage();return true}}catch(e){}return false}})();
-function rnReview(){const by=pmap(),seen=new Set(),rows=[];(page.rev||[]).forEach(x=>{const i=by.get(x.path);if(i!==undefined&&!seen.has(i)){seen.add(i);rows.push({i,why:x.why,tag:0})}});
- D.forEach((d,i)=>{if(!d.rn&&d.ma=='review'&&!seen.has(i)){seen.add(i);rows.push({i,why:'',tag:1})}});
- if(!rows.length)return'<div style="padding:24px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs to review.</div>';
- return(rows.some(x=>x.tag)?'<div style="display:flex;justify-content:flex-end;padding:0 8px 8px"><button class="bt" id="rtry" style="flex:none;padding:8px 14px">Rename these again</button></div>':'')+rows.map(x=>'<div class="r'+((open()&&x.i===cur)?' sel':'')+'" data-i="'+x.i+'">'+tl(0,D[x.i].p)+'<div style="min-width:0"><div class="t">'+esc(get(x.i,'t'))+'</div><div class="s">'+esc(x.tag?'Marked to review':'Will be marked to review'+(x.why?': '+x.why:''))+'</div></div></div>').join('')}
+function revRows(){const by=pmap(),seen=new Set(),fail=[],tg=[];(page.rev||[]).forEach(x=>{const i=by.get(x.path);if(i!==undefined&&!seen.has(i)){seen.add(i);fail.push(i)}});D.forEach((d,i)=>{if(!d.rn&&d.ma=='review'&&!seen.has(i)){seen.add(i);tg.push(i)}});return{fail,tg}}
+function rnReview(){const g=revRows(),rowR=i=>'<div class="r'+((open()&&i===cur)?' sel':'')+'" data-i="'+i+'">'+tl(0,D[i].p)+'<div style="min-width:0"><div class="t">'+esc(get(i,'t'))+'</div><div class="s">'+esc(get(i,'a'))+'</div></div></div>';
+ if(!g.fail.length&&!g.tg.length)return'<div style="padding:24px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs to review.</div>';
+ let h='';
+ if(g.fail.length)h+='<div class="gh"><b>Failed to rename ('+g.fail.length+')</b><span>These songs could not be renamed. They are marked to review when you save.</span></div>'+g.fail.map(rowR).join('');
+ if(g.fail.length&&g.tg.length)h+='<div style="height:44px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:28px"></div>';
+ if(g.tg.length)h+='<div class="gh" style="display:flex;align-items:flex-start;gap:10px"><div style="flex:1;min-width:0"><b>To review ('+g.tg.length+')</b><span>Songs where the app recognised the title or the artist but wants you to take a look.</span></div><button class="bt" id="rtry" style="flex:none;padding:8px 14px">Rename these again</button></div>'+g.tg.map(rowR).join('');
+ return h}
 async function rnRetry(){const ps_=D.filter(d=>!d.rn&&d.ma=='review').map(d=>d.p);if(!ps_.length)return;await api('/api/review_retry',{paths:ps_});dropRn();page=null;await load();quick()}
 let sdSel=null;
 function setupAsk(fromSet){
@@ -3793,6 +4068,7 @@ def start(context, bridge, files_dir, preferred_port=47865):
         try: fn()
         except Exception: log_exc("startup step " + fn.__name__)
     threading.Thread(target=clean_leftovers, daemon=True).start()
+    threading.Thread(target=trash_purge, daemon=True).start()
     TOKEN = secrets.token_hex(16)
     try: SERVER = ThreadingHTTPServer(("127.0.0.1", preferred_port), H)
     except OSError: SERVER = ThreadingHTTPServer(("127.0.0.1", 0), H)
