@@ -1,8 +1,7 @@
 /* =====================================================================
    UPDATES  -  the app looks at your GitHub repository EVERY time it opens, and installs a newer build.
-   - The update screen cannot be closed or skipped (no Cancel, tapping outside does nothing, Back does nothing).
-     The one exception: while you are in the Settings tab it can be closed (Later / tap outside), and it comes back
-     as soon as you leave Settings.
+   - The update screen cannot be closed or skipped (no Later, no Cancel, tapping outside does nothing, Back does nothing),
+     also not in the Settings tab.
    - It only appears when you are not busy (not renaming, editing, selecting, typing, or in a pop-up / page).
    - No internet: it waits, and checks again by itself as soon as the phone is online.
    (The checking and downloading is done by the app's engine, the installing by Android.)
@@ -62,7 +61,7 @@ window.UPDATER=(function(){
       if(manual)note(esc(r.error));
       else if(r.offline||/reach its server/i.test(r.error))waitForNet();
       return r}
-    if(r.available){pend=r;if(manual){snooze=false;offer(true)}else schedule();return r}
+    if(r.available){pend=r;if(manual){offer(true)}else schedule();return r}
     pend=null;
     if(manual){
       if(!r.known)note('The newest build on GitHub has no version number yet. It gets one the next time the workflow builds the app.');
@@ -77,11 +76,10 @@ window.UPDATER=(function(){
   function schedule(){clearTimeout(tmr);tmr=setTimeout(tick,500)}
   function tick(){
     if(!pend||locked||downloading)return;
-    if(snooze){if(inSettings()){tmr=setTimeout(tick,1500);return}snooze=false}
     if(idle())offer(false);else tmr=setTimeout(tick,1500)}
 
   function offer(manual){
-    var r=pend;if(!r)return;var soft=manual||inSettings();
+    var r=pend;if(!r)return;var soft=false;   /* an update can never be put off */
     view(title('Update available')+text('Version '+esc(r.latestName||r.latest)+' is ready. You have '+esc(r.currentName||r.current)+'.')+
       (r.size?'<div style="color:var(--muted);font-size:13px;margin-top:6px">'+mb(r.size)+'</div>':'')+(soft?two('Later','Update now'):one('Update now')),
       function(){if(soft)g('u1').onclick=function(){hide();snooze=true;schedule()};g('u2').onclick=function(){run(soft)}},soft)}
