@@ -2675,8 +2675,12 @@ function openGoogle(query) {
     }
 }
 const ICD={};
-function icLoad(n){if(n in ICD)return;ICD[n]=null;fetch('/icons/'+n).then(r=>r.ok?r.blob():null).then(b=>{if(!b)return;const f=new FileReader();f.onload=()=>{ICD[n]=f.result};f.readAsDataURL(b)}).catch(()=>{})}
-const ic=(n,s,c)=>{icLoad(n);const u=ICD[n]?ICD[n]:'/icons/'+n,q='url(\''+u+'\')';return '<span class="ico" style="width:'+(s||20)+'px;height:'+(s||20)+'px;'+(c?'background-color:'+c+';':'')+'-webkit-mask-image:'+q+';mask-image:'+q+'" aria-hidden="true"></span>'},CHK=ic('check',13,'var(--on-accent)');
+const ICX={};
+/* an icon whose drawing sits off to one side of its file is moved sideways (only left-right) so that it is centred */
+function icPos(e,n){const d=ICX[n]||0,v='calc(50% + '+(d*(e.offsetWidth||20)).toFixed(2)+'px) 50%';e.style.maskPosition=v;e.style.webkitMaskPosition=v}
+function icMeasure(n,url){const im=new Image();im.onload=()=>{try{const W=128,c=document.createElement('canvas');c.width=c.height=W;const x=c.getContext('2d'),nw=im.naturalWidth||W,nh=im.naturalHeight||W,k=Math.min(W/nw,W/nh),w=nw*k,h=nh*k;x.drawImage(im,(W-w)/2,(W-h)/2,w,h);const a=x.getImageData(0,0,W,W).data;let lo=W,hi=-1;for(let j=0;j<W;j++)for(let i=0;i<W;i++)if(a[(j*W+i)*4+3]>24){if(i<lo)lo=i;if(i>hi)hi=i}if(hi<0)return;const dx=(W/2-(lo+hi+1)/2)/W;if(Math.abs(dx)<.004)return;ICX[n]=dx;document.querySelectorAll('.ico[data-n="'+n+'"]').forEach(e=>icPos(e,n))}catch(e){}};im.src=url}
+function icLoad(n){if(n in ICD)return;ICD[n]=null;fetch('/icons/'+n).then(r=>r.ok?r.blob():null).then(b=>{if(!b)return;const f=new FileReader();f.onload=()=>{ICD[n]=f.result;icMeasure(n,f.result)};f.readAsDataURL(b)}).catch(()=>{})}
+const ic=(n,s,c)=>{icLoad(n);const u=ICD[n]?ICD[n]:'/icons/'+n,q='url(\''+u+'\')';const px=ICX[n]?'calc(50% + '+(ICX[n]*(s||20)).toFixed(2)+'px) 50%':'';return '<span class="ico" data-n="'+n+'" style="width:'+(s||20)+'px;height:'+(s||20)+'px;'+(c?'background-color:'+c+';':'')+'-webkit-mask-image:'+q+';mask-image:'+q+';-webkit-mask-size:contain;mask-size:contain'+(px?';-webkit-mask-position:'+px+';mask-position:'+px:'')+'" aria-hidden="true"></span>'},CHK=ic('check',13,'var(--on-accent)');
 const $=id=>document.getElementById(id);let ls=$('ls'),ghostMax=0,qoUntil=0;const pn=$('pn'),pg=$('pg'),md=$('md'),cd=$('cd'),mn=$('mn'),bar=$('bar'),rb=$('rb'),xb=$('xb'),fab=$('fab'),mb=$('mb');
 const api=(u,b)=>fetch(u,b?{method:'POST',body:JSON.stringify(b)}:{}).then(r=>r.json()).then(j=>{if(j&&j.trace&&window.__crash)window.__crash(j.error+'\n'+j.trace);return j}).catch(e=>({error:'The app could not reach its server: '+e}));
 $('srI').innerHTML=ic('search',18);$('sbI').innerHTML=ic('sort',16);$('fup').innerHTML=ic('go-back',26);
