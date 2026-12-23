@@ -83,7 +83,7 @@ CL_LOCK = threading.RLock()
 # list and the rename that is applied afterwards always agree, and nothing is asked twice.
 TL = threading.local()      # TL.dl: the moment this thread must stop looking for one song
 PER_SONG = 20               # seconds the app spends on ONE song online, then it gives up on it and goes on
-def _late(): return bool(getattr(TL, "dl", 0)) and time.time() > TL.dl
+def _late(): return bool(getattr(TL, "nonet", 0)) or (bool(getattr(TL, "dl", 0)) and time.time() > TL.dl)   # nonet: applying a rename never waits for the internet (what the list showed is already remembered)
 WEB = {"fails": 0, "net": False, "until": 0.0, "down": False, "last": 0.0}
 WEBC = {}
 WEB_LOCK = threading.Lock()
@@ -264,6 +264,7 @@ def discog_mb(artist, key, cache):
 
 def it_get(path, params, timeout=7):
     for attempt in range(2):
+        if _late(): return None
         try: return http_json("https://itunes.apple.com/" + path + "?" + urllib.parse.urlencode(params), timeout)
         except Exception: time.sleep(0.5)
     return None
@@ -610,10 +611,14 @@ def patched(srcdir=None):
     # every title the cleaner writes (file name and tag) follows the title rule
     src = src.replace("def label(title, artists):\n    return f\"{title} - {', '.join(artists)}\"", "_TC = None\ndef label(title, artists):\n    return f\"{_TC(title) if _TC else title} - {', '.join(artists)}\"")
     # a song whose new name is already taken by another copy of the same song: not a failure, the two are merged (see dup_resolve)
+    src = src.replace("""        chk = mutagen.File(dest, easy=True)
+        print("        artist tag now:", chk.get("artist") if chk else "?")
+""", "")      # it re-opened every song after saving it, only to print its artist
     src = src.replace("""    if os.path.exists(dest) and not same:
         print("        skipped: a song with that name already exists")
-        return False""", """    if os.path.exists(dest) and not same:
-        _r = _DUP(src, dest) if _DUP else False
+        return False""", """    _ex = None if same else (dest if os.path.exists(dest) else next((dest[:-len(ext)] + e for e in EXTS if e != ext.lower() and os.path.exists(dest[:-len(ext)] + e)), None))
+    if _ex:
+        _r = _DUP(src, _ex) if _DUP else False
         if _r is True: return True
         if _r != "go":
             print("        skipped: a song with that name already exists")
@@ -629,6 +634,18 @@ def _load_cleaner(argv, srcdir=None):
     finally: sys.argv = old
     mod._TC = title_fix
     mod._DUP = dup_resolve
+    _ss0, _ms0 = mod.song_state, mod.mark_state          # the cleaner reads every file's hidden tag: remember it until the file changes
+    def _ss(pth):
+        try: st = os.stat(pth); k = (st.st_mtime_ns, st.st_size)
+        except OSError: return _ss0(pth)
+        h = _SSC.get(pth)
+        if h and h[0] == k: return h[1]
+        v = _ss0(pth); _SSC[pth] = (k, v); return v
+    def _ms(pth, state):
+        _SSC.pop(pth, None)
+        try: return _ms0(pth, state)
+        finally: _SSC.pop(pth, None)
+    mod.song_state, mod.mark_state = _ss, _ms
     mod.run_scan = media_scan
     _orig_decide = mod.decide
     def _decide(stem, known, idx, mode="auto", path=None):
@@ -756,7 +773,16 @@ def write_tags(path, tags):
             elif KEYS[k] in f: del f[KEYS[k]]
     f.save()
 
+_SSC = {}
 def song_state(p):
+    """Cached by the file's modification time: the hidden tag of a song that did not change is read only once."""
+    try: st = os.stat(p); k = (st.st_mtime_ns, st.st_size)
+    except OSError: return _song_state_raw(p)
+    h = _SSC.get(p)
+    if h and h[0] == k: return h[1]
+    v = _song_state_raw(p); _SSC[p] = (k, v); return v
+
+def _song_state_raw(p):
     """The hidden tag only this app reads: '1' renamed, 'review' to review, 'now' review now, '' untouched."""
     try:
         ext = p.rsplit(".", 1)[-1].lower()
@@ -780,6 +806,7 @@ def song_state(p):
 
 def mark(p, state="1"):
     """Write the hidden tag ('1' renamed, 'review', 'now'); an empty state removes it."""
+    _SSC.pop(p, None)
     try:
         ext = p.rsplit(".", 1)[-1].lower()
         if ext == "mp3":
@@ -816,16 +843,17 @@ def audio_in(folder):
     except Exception: return []
 
 def rename_one(srcdir):
-    todo = [f for f in audio_in(srcdir) if f.lower().endswith((".mp3", ".m4a", ".flac", ".ogg")) and not song_state(os.path.join(srcdir, f))]
-    if not todo: return {"ok": 0, "failed": 0}
-    before = sum(1 for f in audio_in(srcdir) if song_state(os.path.join(srcdir, f)) == "1")
+    if not any(f.lower().endswith((".mp3", ".m4a", ".flac", ".ogg")) and not song_state(os.path.join(srcdir, f)) for f in audio_in(srcdir)): return {"ok": 0, "failed": 0}
     DUPN[0] = 0
     r = run_cleaner(srcdir, ["--go"])
     tail = "\n".join((r.stdout + "\n" + r.stderr).strip().splitlines()[-6:])
     if r.returncode != 0: return {"error": "The cleaner stopped with an error:\n" + tail}
-    after = sum(1 for f in audio_in(srcdir) if song_state(os.path.join(srcdir, f)) == "1")
-    dn = DUPN[0]; ok = max(0, after - before) + dn
-    return {"ok": ok, "failed": max(0, len(todo) - ok), "tail": tail, "fl": failed_list(srcdir, r.stdout), "dups": dn}
+    fl = failed_list(srcdir, r.stdout)
+    okl = sum(1 for ln in r.stdout.splitlines() if re.match(r"^OK\s+.+?\s{2}->\s", ln))
+    bad = sum(1 for ln in r.stdout.splitlines() if re.match(r"^\s*(FAILED:|skipped: a song with that name)", ln))
+    rev = sum(1 for ln in r.stdout.splitlines() if re.match(r"^REVIEW( NOW)?\s+.+?\s{3}\(", ln))
+    ok = max(0, okl - bad)
+    return {"ok": ok, "failed": rev + bad, "tail": tail, "fl": fl, "dups": DUPN[0]}
 
 def failed_list(srcdir, out):
     """The songs the cleaner could not rename, with the reason. None of them gets the 'renamed' tag
@@ -874,12 +902,14 @@ def undo_load():
 
 def apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
     ev, snap = [], {}
+    keep = {x.get("path") for x in rechecks} | {x.get("src") for x in edits} | {x.get("src") for x in moves}
     try:
         for base in sources():
             for root, _, files in os.walk(base):
                 for fn in files:
                     if fn.rsplit(".", 1)[-1].lower() in MIME:
                         p = os.path.join(root, fn)
+                        if p not in keep and song_state(p) == "1": continue      # a song that is already renamed is not touched by this rename: nothing to remember for the undo
                         try: snap[p] = dict(read_song(p))
                         except Exception: pass
     except Exception: log_exc("undo snapshot")
@@ -1126,9 +1156,17 @@ def dup_resolve(src, dest):
         return "go"
     except Exception: log_exc("duplicate at renaming"); return False
 
-def _split_artists(s): return [x for x in (_split_names(s) if s else [])]
+_VERW = re.compile(r"\b(remix|mix|live|acoustic|unplugged|instrumental|karaoke|cover|edit|radio|demo|extended|slowed|sped|reverb|nightcore|8d|session|rework|bootleg|mashup|a cappella|acapella|remake|piano|orchestral|club|dub|vip|version)\b", re.I)
+_FEATW = re.compile(r"^(?:feat|ft|featuring|with|prod)\b\.?\s*", re.I)
+def _dur(d):
+    try:
+        n = [int(x) for x in str(d.get("len") or "").split(":")]
+        return n[0] * 60 + n[1] if len(n) == 2 else (n[0] * 3600 + n[1] * 60 + n[2] if len(n) == 3 else 0)
+    except Exception: return 0
+
 def _dup_keys(d):
-    """(title key, [artist keys]) of a song as if it were already renamed: 'Title - Artist, Artist'."""
+    """(title key, [artist keys], version marks) of a song as if it were already renamed: 'Title - Artist, Artist'.
+    Words like remix / live / acoustic in brackets make a different song, 'official video' or 'remastered' do not."""
     t = str(d.get("title") or ""); a = str(d.get("artist") or "")
     stem = os.path.splitext(os.path.basename(d["path"]))[0]
     if not t.strip(): t = stem
@@ -1137,17 +1175,27 @@ def _dup_keys(d):
     if sep and head.strip(): t = head; names += _split_names(tail)
     elif not a.strip() and " - " in stem: h2, _, t2 = stem.rpartition(" - "); t = h2; names += _split_names(t2)
     names += _split_names(a)
-    t = re.sub(r"\(.*?\)|\[.*?\]", " ", t)
+    ver = set()
+    def grp(m):
+        g = m.group(1).strip()
+        if _FEATW.match(g): names.extend(_split_names(_FEATW.sub("", g)))
+        else:
+            for w in _VERW.findall(g): ver.add("mix" if w.lower() in ("mix", "remix", "rework", "bootleg") else w.lower())
+        return " "
+    t = re.sub(r"[\(\[]([^\)\]]*)[\)\]]", grp, t)
+    fm = re.search(r"\s(?:feat|ft|featuring)\.?\s+(.+)$", t, re.I)
+    if fm: names += _split_names(fm.group(1)); t = t[:fm.start()]
     keys = []
     for n in names:
         k = wkey(n)
         if k and k not in keys: keys.append(k)
-    return wkey(t), keys
+    return wkey(t), keys, frozenset(ver)
 
 def dup_pairs(a, b):
-    """Similarity of two songs from 0 to 1: the title and the artists (any one artist counts, the order does not matter)."""
-    ta, aa = a; tb, ab = b
-    if not ta or not tb: return 0.0
+    """Similarity of two songs from 0 to 1: the title and the artists (any one artist counts, the order does not matter).
+    Songs with different versions (remix, live ...) are never the same."""
+    ta, aa, va = a; tb, ab, vb = b
+    if not ta or not tb or va != vb: return 0.0
     if abs(len(ta) - len(tb)) > max(2, int(0.15 * max(len(ta), len(tb)))): return 0.0
     if ta == tb: ts = 1.0
     else:
@@ -1166,15 +1214,16 @@ def dup_pairs(a, b):
     return (ts + as_) / 2
 
 def dup_find(only=None):
-    """Groups of songs that are (nearly) the same song. The first of each group is the one with the most info or a photo."""
+    """Groups of songs that are (nearly) the same song. The first of each group is the one with the most info or a photo.
+    Two songs whose lengths differ by more than 6 seconds are different recordings, however alike the names are."""
     only = set(only) if only else None
     songs = []
     for p in lib_files():
         try: d = read_song(p)
         except Exception: continue
         if only is None or d["path"] in only: songs.append(d)
-    keys = [_dup_keys(d) for d in songs]
-    n = len(songs); par = list(range(n)); score = {}
+    keys = [_dup_keys(d) for d in songs]; durs = [_dur(d) for d in songs]
+    n = len(songs); par = list(range(n))
     def find(x):
         while par[x] != x: par[x] = par[par[x]]; x = par[x]
         return x
@@ -1185,6 +1234,7 @@ def dup_find(only=None):
             j = order[jj]
             if keys[j][0][:1] != keys[i][0][:1] and keys[j][0][:2] != keys[i][0][:2]:
                 if len(keys[i][0]) > 4: continue
+            if durs[i] and durs[j] and abs(durs[i] - durs[j]) > 6: continue
             if dup_pairs(keys[i], keys[j]) >= .9:
                 a_, b_ = find(i), find(j)
                 if a_ != b_: par[b_] = a_
@@ -1201,6 +1251,17 @@ def dup_find(only=None):
         out.append({"main": mp, "others": [songs[i]["path"] for i in ps[1:]], "cv": cv})
     out.sort(key=lambda x: str(os.path.basename(x["main"])).lower())
     return {"groups": out}
+
+def rename_retry(paths):
+    """Try again for the songs that failed: no online search, no list, just the rename of these songs."""
+    paths = [p for p in paths if os.path.exists(p)]
+    names = [os.path.basename(p) for p in paths]
+    for p in paths:
+        try: mark(p, "")
+        except Exception: log_exc("unmark for retry")
+    TL.nonet = True
+    try: return apply_edits([], set(), [], [], names)
+    finally: TL.nonet = False
 
 def dup_merge(groups):
     """Merge: the main song keeps everything it has and gets the tags it lacks (except those you took off), the other copies go to the Trash."""
@@ -2458,13 +2519,15 @@ class H(BaseHTTPRequestHandler):
                 elif self.path == "/api/review_done": self.send(review_done())
                 elif self.path == "/api/undo_apply": self.send(undo_apply())
                 elif self.path == "/api/rename_apply":
-                    job_begin("Renaming your songs"); res = {}; APPLY.update(running=True, res=None, seen=False)
+                    job_begin("Renaming your songs"); res = {}; APPLY.update(running=True, res=None, seen=False); TL.nonet = True
                     try: res = apply_edits(body.get("edits", []), set(body.get("skips", [])), body.get("rechecks", []), body.get("moves", []), body.get("only"))
                     finally:
+                        TL.nonet = False
                         try: job_end("Renaming finished", "%d renamed, %d failed" % (res.get("ok", 0) or 0, res.get("failed", 0) or 0))
                         except Exception: job_end()
                         APPLY.update(running=False, res=res, seen=False)      # kept, so a result that arrives while the app is in the background is not lost
                     self.send(res)
+                elif self.path == "/api/rename_retry": self.send(rename_retry(body.get("paths", [])))
                 elif self.path == "/api/rename_last": self.send({"running": APPLY["running"], "res": None if APPLY["seen"] else APPLY["res"]})
                 elif self.path == "/api/rename_last_clear": APPLY["seen"] = True; self.send({"ok": 1})
                 elif self.path == "/api/cover": set_cover(body["path"], base64.b64decode(body["data"])); self.send({"ok": 1})
@@ -3158,7 +3221,20 @@ function dupPanel(i){const c=dupX();if(!c)return;const g=page.gr[c.g];
  if(!g||g.m!==i)return;
  ['a','al','g','y','tr'].forEach(f=>{if(g.skip.has(f))return;const el=pn.querySelector('[data-f="'+f+'"]');if(!el||String(get(i,f)||'').trim())return;const v=g.o.map(o=>D[o][f]).find(x=>x&&String(x).trim());if(!v)return;el.textContent=v;el.classList.add('inh');const k=el.previousElementSibling;if(k)k.insertAdjacentHTML('beforeend','<span class="dmn" data-dmn="'+f+'" role="button" aria-label="Do not copy this">'+ic('minus',14)+'</span>')});
  if(g.cv&&!g.skip.has('cover')){const pi=$('pimg');if(pi){pi.insertAdjacentHTML('beforeend',img(g.cv));pi.insertAdjacentHTML('beforeend','<span class="dmn" data-dmn="cover" role="button" aria-label="Do not copy the photo" style="position:absolute;right:10px;bottom:10px;float:none;z-index:3;width:28px;height:28px">'+ic('minus',16)+'</span>')}}}
-async function retryList(fl){const P=new Set(fl.map(x=>x.path));await api('/api/unmark_songs',{paths:[...P]});await load();quick(P)}
+/* the songs that could not be renamed: a quick list, nothing else. Cancel / Try again; hold down on a song to skip it */
+function retryList(fl){const by=pmap();let L=(fl||[]).filter(x=>x&&x.path).map(x=>({p:x.path,i:by.get(x.path),n:x.name||String(x.path).split('/').pop()}));if(!L.length)return;const sel=new Set();
+ const draw=()=>{const old=$('rpl'),sc=old?old.scrollTop:0,nS=sel.size;
+  pop('<div style="font-size:18px;font-weight:500">'+L.length+(L.length==1?' song':' songs')+' could not be renamed</div><div style="font-size:13px;color:var(--muted);margin:6px 0 10px;line-height:1.4">'+(nS?'Tap the songs you want to leave alone.':'Hold down on a song to skip it.')+'</div><div id="rpl" style="max-height:42vh;overflow:auto;margin:0 -6px">'+L.map((x,k)=>{const d=x.i!==undefined?D[x.i]:null;return'<div class="r'+(sel.has(k)?' sel':'')+'" data-k="'+k+'" style="gap:10px;padding:6px">'+(d?tl(0,d.p):'')+'<div style="min-width:0;flex:1"><div class="t f-song">'+esc(d?d.t:x.n)+'</div><div class="s f-artist">'+esc(d?(d.a||''):'')+'</div></div></div>'}).join('')+'</div><div style="display:flex;gap:10px;margin-top:14px">'+(nS?'<button class="bc" id="rp1">Back</button><button class="bsv" id="rp3">Skip these ('+nS+')</button>':'<button class="bc" id="rp1">Cancel</button><button class="bsv" id="rp2">Try again</button>')+'</div>',()=>{
+   const lst=$('rpl');lst.scrollTop=sc;
+   lst.querySelectorAll('.r').forEach(r=>{let t=null,lp=false;const k=+r.dataset.k;r.addEventListener('pointerdown',()=>{lp=false;clearTimeout(t);t=setTimeout(()=>{lp=true;sel.has(k)?sel.delete(k):sel.add(k);draw()},450)});['pointerup','pointercancel','pointerleave'].forEach(ev=>r.addEventListener(ev,()=>clearTimeout(t)));r.addEventListener('click',()=>{if(lp){lp=false;return}if(sel.size){sel.has(k)?sel.delete(k):sel.add(k);draw()}})});
+   $('rp1').onclick=()=>{if(sel.size){sel.clear();draw()}else md.style.display='none'};
+   if($('rp3'))$('rp3').onclick=()=>{L=L.filter((_,k)=>!sel.has(k));sel.clear();if(!L.length){md.style.display='none';toast('Left unchanged');return}draw()};
+   if($('rp2'))$('rp2').onclick=async()=>{md.style.display='none';pop('<div style="font-size:18px;font-weight:500">Trying again</div><div style="color:var(--muted);margin-top:12px;font-size:14px">Renaming '+L.length+(L.length==1?' song':' songs')+'…</div>');
+    const r=await api('/api/rename_retry',{paths:L.map(x=>x.p)});md.style.display='none';await load();
+    if(!r||r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc((r&&r.error)||'Something went wrong')+'</div>'+okb());return}
+    if(r.fl&&r.fl.length)retryList(r.fl);else toast((r.ok||0)+((r.ok||0)==1?' song':' songs')+' successfully renamed')}})};
+ draw()}
+async function retryListOld(fl){const P=new Set(fl.map(x=>x.path));await api('/api/unmark_songs',{paths:[...P]});await load();quick(P)}
 async function review(){const r=await api('/api/review_list',{});if(r.error){pop('<div>Review list failed:</div><div style="color:var(--muted);font-size:13px;margin-top:8px;word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(r.moved)toast(r.moved+(r.moved==1?' song':' songs')+' moved to To review');if(!REV.length){plAfterAsk();return}let ri=0;
 const end=async()=>{await api('/api/review_done',{});md.style.display='none';await load();toast('Review finished');plNeed=1;plAfterAsk()};
 const next=()=>{ri++;if(ri>=REV.length)end();else show()};
