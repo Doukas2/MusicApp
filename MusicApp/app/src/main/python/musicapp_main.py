@@ -1055,7 +1055,12 @@ def to_trash(p, why=""):
         while os.path.exists(os.path.join(d, name)) or name in j: n += 1; name = "%s (%d)%s" % (stem, n, ext)
         try: info = read_song(p)
         except Exception: info = {}
-        shutil.move(p, os.path.join(d, name))
+        try: shutil.move(p, os.path.join(d, name))
+        except Exception:
+            log_exc("move to trash (copying instead)")
+            shutil.copy2(p, os.path.join(d, name))
+            if not os.path.exists(os.path.join(d, name)): raise
+            os.remove(p)
         j[name] = {"orig": p, "at": time.time(), "title": info.get("title", ""), "artist": info.get("artist", ""), "len": info.get("len", ""), "why": why}
         trash_save(j); TAGC.pop(p, None)
         return name
@@ -1131,7 +1136,9 @@ def fill_from(main, others, skip=()):
             try: v = str(read_song(o).get(k, "")).strip()
             except Exception: v = ""
             if v: add[k] = v; break
-    if add: write_tags(main, add)
+    if add:
+        try: write_tags(main, add)
+        except Exception: log_exc("copy tags")
     if "cover" not in skip and not has_cover(main):
         for o in others:
             data = get_art(o)[0]
@@ -1147,23 +1154,28 @@ def same_file(a, b):
 
 def dup_resolve(src, dest):
     """The new name of a song is already taken by a copy of it. The copy with more info stays (it also gets the tags the other has and it lacks),
-    the other goes to the Trash. True = nothing left to do, "go" = go on and give the song its new name, False = could not."""
+    the other goes to the Trash. True = nothing left to do, "go" = go on and give the song its new name, False = could not.
+    Every step is tried on its own: a tag that cannot be copied never stops the merge, and one copy always stays."""
     try:
         if not (os.path.exists(src) and os.path.exists(dest)): return False
         if same_file(src, dest): return "go"          # the same file under another spelling (capital letters): nothing to merge, never to trash
-        da, db = _dur(read_song(src)), _dur(read_song(dest))
-        if da and db and abs(da - db) > 30: return False   # two different recordings with one name: both stay (it shows up as a failed song)
-        if info_score(dest) >= info_score(src):
-            fill_from(dest, [src]); mark(dest, "1")
-            if to_trash(src, "same name") is None: return False
+        try:
+            da, db = _dur(read_song(src)), _dur(read_song(dest))
+            if da and db and abs(da - db) > 30: return False   # two different recordings with one name: both stay (it shows up as a failed song)
+        except Exception: pass
+        keep_dest = info_score(dest) >= info_score(src)
+        keep, lose = (dest, src) if keep_dest else (src, dest)
+        try: fill_from(keep, [lose])
+        except Exception: log_exc("duplicate at renaming: copying tags")
+        if keep_dest:
+            try: mark(dest, "1")
+            except Exception: log_exc("duplicate at renaming: mark")
+        if to_trash(lose, "same name") is None: return False
+        if keep_dest:
             try: pl_remap([(src, dest)])
             except Exception: pass
-            DUPN[0] += 1
-            return True
-        fill_from(src, [dest])
-        if to_trash(dest, "same name") is None: return False
         DUPN[0] += 1
-        return "go"
+        return True if keep_dest else "go"
     except Exception: log_exc("duplicate at renaming"); return False
 
 _VERW = re.compile(r"\b(remix|mix|live|acoustic|unplugged|instrumental|karaoke|cover|edit|radio|demo|extended|slowed|sped|reverb|nightcore|8d|session|rework|bootleg|mashup|a cappella|acapella|remake|piano|orchestral|club|dub|vip|version)\b", re.I)
