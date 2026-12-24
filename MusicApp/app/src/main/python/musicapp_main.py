@@ -3039,6 +3039,8 @@ function fixArt(){const t=get(cur,'t'),i=t.lastIndexOf(' - ');if('a' in pend&&pe
 /* ===== linked artists: change a spelling once, every song in the renaming list that has the old one follows ===== */
 const LNK=(()=>{try{return JSON.parse(localStorage.getItem('retag_link')||'{}')}catch(e){return{}}})();
 const lnkSave=()=>{try{localStorage.setItem('retag_link',JSON.stringify(LNK))}catch(e){}};
+/* the artist part of a title: after the LAST ' - ' (a dash with nothing after it counts too). null = no dash */
+function dashT(t){const m=String(t||'').match(/^(.*\S)\s+-(?:\s+(.*))?$/);return m?{head:m[1],first:String(m[2]||'').split(', ')[0].trim()}:null}
 function tparts(t){t=String(t||'');const i=t.lastIndexOf(' - ');return i>0?{head:t.slice(0,i),list:t.slice(i+3).split(', ').map(x=>x.trim()).filter(Boolean)}:{head:t,list:[]}}
 function relinkOne(d,map){const P=tparts(d.t);let hit=false;const L=[];P.list.forEach(x=>{const to=map(x);if(to&&nz(to)!==nz(x)||(to&&to!==x)){hit=true;if(!L.some(y=>nz(y)==nz(to)))L.push(to)}else if(!L.some(y=>nz(y)==nz(x)))L.push(x)});
  const na=map(d.a||'');const aHit=!!na&&na!==d.a;if(!hit&&!aHit)return null;const was={t:d.t,a:d.a,ed:d.ed?{...d.ed}:undefined};
@@ -3059,13 +3061,14 @@ function showSug(el,v){hideSug();const q=v.trim();if(!q)return;const A=allArtist
  d.onclick=ev=>{const t=ev.target.closest('[data-sg]');if(!t)return;const n=decodeURIComponent(t.dataset.sg);el.textContent=n;artEdit(n);hideSug();sync()}}
 pn.oninput=e=>{const f=e.target.dataset.f;if(!f)return;let v=e.target.textContent;if(f=='tr'||f=='y'){const nv=v.replace(/\D/g,'').slice(0,4);if(nv!==v){e.target.textContent=nv;v=nv}}
 if(f=='a'){setF('a',v);artEdit(v);showSug(e.target,v);sync();return}
-setF(f,v);const d=D[cur];
-if(f=='t'){const i=v.lastIndexOf(' - ');if(i>0){const first=v.slice(i+3).split(', ')[0].trim();if(first)setF('a',first)}}
+const pv=get(cur,'t');setF(f,v);const d=D[cur];
+if(f=='t'){const P=dashT(v);if(P)setF('a',P.first);else if(dashT(pv))setF('a','')}   /* a dash with nothing after it, or no dash any more = no artist */
 sync()};
-pn.addEventListener('focusout',e=>{if(e.target.dataset&&e.target.dataset.f=='a'){setTimeout(hideSug,150);artBase=null;fixArt();const el=e.target;el.textContent=get(cur,'a');sync()}});
+pn.addEventListener('focusout',e=>{if(e.target.dataset&&e.target.dataset.f=='t'){const v=e.target.textContent,n=v.replace(/\s+-\s*$/,'');if(n!==v){e.target.textContent=n;setF('t',n);sync()}}
+if(e.target.dataset&&e.target.dataset.f=='a'){setTimeout(hideSug,150);artBase=null;fixArt();const el=e.target;el.textContent=get(cur,'a');sync()}});
 document.addEventListener('click',e=>{if(!open())return;const t=e.target;if(pn.contains(t)||bar.contains(t)||md.contains(t)||$('fp').contains(t)||(t.closest&&t.closest('.tt2,.r[data-i],.tk[data-i],#snk')))return;e.stopPropagation();e.preventDefault();closeP()},true);
 pn.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();e.target.blur()}};
-$('bsv').onclick=async()=>{const d=D[cur],oldAl=d.al,oldA=d.a,oldT=d.t,L=[d];fixArt();const chg={...pend};delete d.dr;Object.assign(d,pend);let lkO=null,lkN=null,lkCh=[];if(chg.a!==undefined||chg.t!==undefined){for(const [o,n] of namePairs(oldT,oldA,d.t,d.a)){const c=relink(o,n,d);if(!lkO){lkO=o;lkN=n}else{LNK[nz(o)]=n;lnkSave()}lkCh=lkCh.concat(c)}}if(d.rn){d.ed={...(d.ed||{}),...pend}}else{if(pend.al!==undefined){if(oldAl)D.forEach(x=>{if(!x.rn&&x!==d&&x.al===oldAl){x.al=pend.al;L.push(x)}});else if(pend.al&&pend.a===undefined){const mate=D.find(x=>!x.rn&&x!==d&&x.al===pend.al&&x.a);if(mate&&mate.a!==d.a)setArtist(d,mate.a)}}if(!await persist(L))return;if(page&&page.k=='rn'&&page.rt==1&&Object.keys(chg).length){await toRenamed(d,chg);return}}pend={};sync();plSyncRows();const i=cur;cur=-1;openP(i);chkSync();if(page&&page.k=='rn')rp();if(lkO)linkDone(lkO,lkN,lkCh);else toast('Saved')};
+$('bsv').onclick=async()=>{const d=D[cur],oldAl=d.al,oldA=d.a,oldT=d.t,L=[d];if(typeof pend.t=='string'&&/\s+-\s*$/.test(pend.t))pend.t=pend.t.replace(/\s+-\s*$/,'');fixArt();const chg={...pend};delete d.dr;Object.assign(d,pend);let lkO=null,lkN=null,lkCh=[];if(chg.a!==undefined||chg.t!==undefined){for(const [o,n] of namePairs(oldT,oldA,d.t,d.a)){const c=relink(o,n,d);if(!lkO){lkO=o;lkN=n}else{LNK[nz(o)]=n;lnkSave()}lkCh=lkCh.concat(c)}}if(d.rn){d.ed={...(d.ed||{}),...pend}}else{if(pend.al!==undefined){if(oldAl)D.forEach(x=>{if(!x.rn&&x!==d&&x.al===oldAl){x.al=pend.al;L.push(x)}});else if(pend.al&&pend.a===undefined){const mate=D.find(x=>!x.rn&&x!==d&&x.al===pend.al&&x.a);if(mate&&mate.a!==d.a)setArtist(d,mate.a)}}if(!await persist(L))return;if(page&&page.k=='rn'&&page.rt==1&&Object.keys(chg).length){await toRenamed(d,chg);return}}pend={};sync();plSyncRows();const i=cur;cur=-1;openP(i);chkSync();if(page&&page.k=='rn')rp();if(lkO)linkDone(lkO,lkN,lkCh);else toast('Saved')};
 async function toRenamed(d,chg){const base=d.p.split('/').pop(),ex0=(base.match(/\.[^.]+$/)||[''])[0],nm=String(d.t||'').replace(/[\\\/:*?"<>|]/g,'').trim(),nw=(nm||stem(base))+ex0;
  const r=await api('/api/mark',{path:d.p,state:'1'});if(r&&r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}
  d.ma='1';page.rev=(page.rev||[]).filter(x=>x.path!==d.p);
