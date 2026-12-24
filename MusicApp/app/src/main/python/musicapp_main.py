@@ -624,7 +624,10 @@ def patched(srcdir=None):
             print("        skipped: a song with that name already exists")
             return False""")
     src = src.replace('                kind, why = "review", "a song with that name already exists"', '                if not _DUP: kind, why = "review", "a song with that name already exists"')
-    src = "_DUP = None\n" + src
+    src = src.replace("    _ex = None if same else (dest if", "    _cs = (not same) and _sf(src, dest)\n    _ex = None if (same or _cs) else (dest if")
+    src = src.replace("        if not same:\n            shutil.move(src, dest)\n        if INPLACE:\n            mark_state(dest", "        if not same:\n            _mv(src, dest)\n        if INPLACE:\n            mark_state(dest")
+    src = ("_DUP = None\ndef _sf(a, b):\n    try: return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)\n    except OSError: return False\n"
+           "def _mv(a, b):\n    if _sf(a, b) and a != b:\n        t = a + '.rn_tmp'; os.rename(a, t); os.rename(t, b); return\n    shutil.move(a, b)\n") + src
     return src
 
 def _load_cleaner(argv, srcdir=None):
@@ -1138,11 +1141,18 @@ def fill_from(main, others, skip=()):
                 break
     TAGC.pop(main, None)
 
+def same_file(a, b):
+    try: return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
+    except OSError: return False
+
 def dup_resolve(src, dest):
     """The new name of a song is already taken by a copy of it. The copy with more info stays (it also gets the tags the other has and it lacks),
     the other goes to the Trash. True = nothing left to do, "go" = go on and give the song its new name, False = could not."""
     try:
         if not (os.path.exists(src) and os.path.exists(dest)): return False
+        if same_file(src, dest): return "go"          # the same file under another spelling (capital letters): nothing to merge, never to trash
+        da, db = _dur(read_song(src)), _dur(read_song(dest))
+        if da and db and abs(da - db) > 30: return False   # two different recordings with one name: both stay (it shows up as a failed song)
         if info_score(dest) >= info_score(src):
             fill_from(dest, [src]); mark(dest, "1")
             if to_trash(src, "same name") is None: return False
@@ -1191,66 +1201,144 @@ def _dup_keys(d):
         if k and k not in keys: keys.append(k)
     return wkey(t), keys, frozenset(ver)
 
-def dup_pairs(a, b):
-    """Similarity of two songs from 0 to 1: the title and the artists (any one artist counts, the order does not matter).
-    Songs with different versions (remix, live ...) are never the same."""
+_DUPSTOP = [False]
+def _asim(aa, ab):
+    """How alike two lists of artist names are, 0 to 1. One shared artist is enough (the order and the extra names do not matter),
+    a typo or a name that contains the other counts too. A song with no artist at all is 'unknown' (0.6), not 'different'."""
+    if not aa and not ab: return .6
+    if not aa or not ab: return .6
+    if set(aa) & set(ab): return 1.0
+    best = 0.0
+    for x in aa:
+        for y in ab:
+            if len(x) >= 4 and len(y) >= 4 and (x in y or y in x): best = max(best, .88); continue
+            if abs(len(x) - len(y)) <= 4: best = max(best, difflib.SequenceMatcher(None, x, y).ratio())
+    return best
+
+def dup_sim(a, b):
+    """(title similarity, artist similarity) of two songs, (0, 0) when they cannot be the same song (another version, titles too different)."""
     ta, aa, va = a; tb, ab, vb = b
-    if not ta or not tb or va != vb: return 0.0
-    if abs(len(ta) - len(tb)) > max(2, int(0.15 * max(len(ta), len(tb)))): return 0.0
+    if not ta or not tb or va != vb: return 0.0, 0.0
+    if abs(len(ta) - len(tb)) > max(2, int(0.2 * max(len(ta), len(tb)))): return 0.0, 0.0
+    as_ = _asim(aa, ab)
+    if as_ < .55: return 0.0, 0.0
     if ta == tb: ts = 1.0
     else:
         m = difflib.SequenceMatcher(None, ta, tb)
-        if m.real_quick_ratio() < .88 or m.quick_ratio() < .88: return 0.0
+        if m.real_quick_ratio() < .8 or m.quick_ratio() < .8: return 0.0, 0.0
         ts = m.ratio()
-    if ts < .8: return 0.0
-    if not aa or not ab: return 0.0
-    if set(aa) & set(ab): as_ = 1.0
-    else:
-        as_ = 0.0
-        for x in aa:
-            for y in ab:
-                if abs(len(x) - len(y)) <= 3: as_ = max(as_, difflib.SequenceMatcher(None, x, y).ratio())
-    if as_ < .8: return 0.0
-    return (ts + as_) / 2
+    if ts < .8: return 0.0, 0.0
+    return ts, as_
+
+def dup_pairs(a, b):
+    ts, as_ = dup_sim(a, b)
+    return (ts + as_) / 2 if ts >= .8 and as_ >= .8 else 0.0
 
 def dup_find(only=None):
-    """Groups of songs that are (nearly) the same song. The first of each group is the one with the most info or a photo.
-    Two songs whose lengths differ by more than 6 seconds are different recordings, however alike the names are."""
+    """Two lists. 'Duplicates': the same song (names alike, one artist in common or a typo, same length). Then 'related': songs that look like
+    the same song but something is off (an artist missing, a bigger typo, a slightly different length), each one listed next to the best song it matches.
+    The first song of each group is the one with the most info or a photo."""
     only = set(only) if only else None
     songs = []
     for p in lib_files():
+        if _DUPSTOP[0]: return {"groups": [], "cancelled": 1}
         try: d = read_song(p)
         except Exception: continue
         if only is None or d["path"] in only: songs.append(d)
     keys = [_dup_keys(d) for d in songs]; durs = [_dur(d) for d in songs]
-    n = len(songs); par = list(range(n))
+    n = len(songs)
+    blocks = {}
+    for i in range(n):
+        t = keys[i][0]
+        if not t: continue
+        L = len(t); ks = {"a" + t[:3], "z" + t[-3:], "m" + t[max(0, L // 2 - 1):L // 2 + 2]}
+        for w in re.findall(r"\w{5,}", t)[:2]: ks.add("w" + w[:5])
+        for k in ks: blocks.setdefault(k, []).append(i)
+    seen = set(); strict = []; loose = []
+    for lst in blocks.values():
+        if len(lst) > 900: continue
+        if _DUPSTOP[0]: return {"groups": [], "cancelled": 1}
+        for x in range(len(lst)):
+            i = lst[x]
+            for y in range(x + 1, len(lst)):
+                j = lst[y]
+                pr = (i, j) if i < j else (j, i)
+                if pr in seen: continue
+                seen.add(pr)
+                dd = abs(durs[i] - durs[j]) if durs[i] and durs[j] else 0
+                if dd > 15: continue
+                ts, as_ = dup_sim(keys[i], keys[j])
+                if not ts: continue
+                if dd <= 6 and ((ts + as_) / 2 >= .9 and as_ >= .8 or ts >= .92 and as_ >= .85): strict.append(pr)
+                elif as_ >= .55 and ts >= .85 and not (ts < 1.0 and as_ < .7): loose.append((ts + as_, pr))
+    par = list(range(n))
     def find(x):
         while par[x] != x: par[x] = par[par[x]]; x = par[x]
         return x
-    order = sorted(range(n), key=lambda i: keys[i][0])
-    for ii in range(n):
-        i = order[ii]
-        for jj in range(ii + 1, n):
-            j = order[jj]
-            if keys[j][0][:1] != keys[i][0][:1] and keys[j][0][:2] != keys[i][0][:2]:
-                if len(keys[i][0]) > 4: continue
-            if durs[i] and durs[j] and abs(durs[i] - durs[j]) > 6: continue
-            if dup_pairs(keys[i], keys[j]) >= .9:
-                a_, b_ = find(i), find(j)
-                if a_ != b_: par[b_] = a_
+    for i, j in strict:
+        a_, b_ = find(i), find(j)
+        if a_ != b_: par[b_] = a_
     groups = {}
     for i in range(n): groups.setdefault(find(i), []).append(i)
-    out = []
-    for g in groups.values():
-        if len(g) < 2: continue
+    out = []; used = set()
+    def mk(g, rel):
         ps = sorted(g, key=lambda i: -info_score(songs[i]["path"]))
         mp = songs[ps[0]]["path"]; cv = ""
         if not has_cover(mp):
             for i in ps[1:]:
                 if has_cover(songs[i]["path"]): cv = songs[i]["path"]; break
-        out.append({"main": mp, "others": [songs[i]["path"] for i in ps[1:]], "cv": cv})
+        o = {"main": mp, "others": [songs[i]["path"] for i in ps[1:]], "cv": cv}
+        if rel: o["rel"] = 1
+        return o
+    for g in groups.values():
+        if len(g) < 2: continue
+        used.update(g); out.append(mk(g, 0))
     out.sort(key=lambda x: str(os.path.basename(x["main"])).lower())
-    return {"groups": out}
+    nb = {}
+    gof = {}
+    for g in groups.values():
+        if len(g) > 1:
+            best = max(g, key=lambda k: info_score(songs[k]["path"]))
+            for k in g: gof[k] = best
+    attach = {}
+    for sc_, (i, j) in loose:
+        if i in used and j in used: continue
+        if i in used or j in used:
+            u, o = (i, j) if i in used else (j, i)
+            if sc_ > attach.get(o, (0, 0))[0]: attach[o] = (sc_, gof[u])
+            continue
+        nb.setdefault(i, {})[j] = sc_; nb.setdefault(j, {})[i] = sc_
+    rel = []; taken = set()
+    for i in sorted(nb, key=lambda k: -info_score(songs[k]["path"])):
+        if i in taken: continue
+        mem = [j for j in sorted(nb[i], key=lambda j: -nb[i][j]) if j not in taken]
+        if not mem: continue
+        taken.add(i); taken.update(mem); rel.append(mk([i] + mem, 1))
+    by = {}
+    for o, (sc_, mn) in attach.items():
+        if o in taken: continue
+        by.setdefault(mn, []).append(o)
+    for mn, lst in by.items(): rel.append(mk([mn] + lst, 1))
+    rel.sort(key=lambda x: str(os.path.basename(x["main"])).lower())
+    return {"groups": out + rel}
+
+DUPJ = {"id": 0, "running": False, "res": None}
+def dup_start(only=None):
+    """The search runs on its own thread, so it goes on (and the phone keeps the app alive) whatever the screen does; the page asks how it is going."""
+    if DUPJ["running"]: _DUPSTOP[0] = True; time.sleep(.3)
+    DUPJ["id"] += 1; jid = DUPJ["id"]; DUPJ.update(running=True, res=None); _DUPSTOP[0] = False
+    def work():
+        res = {"error": "The search failed"}
+        job_begin("Looking for duplicates")
+        try: res = dup_find(only)
+        except Exception: log_exc("dup find")
+        finally:
+            n = len((res or {}).get("groups", []))
+            try: job_end("Duplicate search finished", "%d groups found" % n)
+            except Exception: job_end()
+            if DUPJ["id"] == jid: DUPJ.update(running=False, res=res)
+    threading.Thread(target=work, daemon=True).start()
+    return {"id": jid}
 
 def rename_retry(paths):
     """Try again for the songs that failed: no online search, no list, just the rename of these songs."""
@@ -1267,7 +1355,7 @@ def dup_merge(groups):
     """Merge: the main song keeps everything it has and gets the tags it lacks (except those you took off), the other copies go to the Trash."""
     done = 0; gone = 0
     for g in groups:
-        main = g.get("main"); others = [o for o in g.get("others", []) if os.path.exists(o) and o != main]
+        main = g.get("main"); others = [o for o in g.get("others", []) if os.path.exists(o) and o != main and not same_file(o, main)]
         if not main or not os.path.exists(main) or not others: continue
         try:
             fill_from(main, others, set(g.get("skip", [])))
@@ -2536,6 +2624,11 @@ class H(BaseHTTPRequestHandler):
                 elif self.path == "/api/trash_recover": self.send(trash_recover(body.get("names", [])))
                 elif self.path == "/api/trash_delete": self.send(trash_delete(body.get("names", [])))
                 elif self.path == "/api/dup_find": self.send(dup_find(body.get("only")))
+                elif self.path == "/api/dup_start": self.send(dup_start(body.get("only")))
+                elif self.path == "/api/dup_status": self.send({"id": DUPJ["id"], "running": DUPJ["running"], "res": DUPJ["res"] if not DUPJ["running"] else None})
+                elif self.path == "/api/dup_cancel":
+                    if DUPJ["running"] and body.get("id") in (None, DUPJ["id"]): _DUPSTOP[0] = True
+                    self.send({"ok": 1})
                 elif self.path == "/api/dup_merge": self.send(dup_merge(body.get("groups", [])))
                 elif self.path == "/api/mark_review":
                     n = 0
@@ -2825,7 +2918,7 @@ return'<div class="r'+(on?' sel':'')+'" '+att+'>'+tl(on,p)+'<div style="min-widt
 function renderPage(){const k=page&&page.k;chkSync();rb.style.display=k=='rn'&&!ps.size?'flex':'none';$('pk').style.display=k=='rn'&&ps.size?'flex':'none';$('pkn').textContent=ps.size+' selected';$('pka').style.display=k=='rn'&&ps.size==1?'':'none';xb.style.display=(k=='du'&&page.gr.length||k=='tr'&&page.sel.size||k=='pk'||k=='ed'||k=='ped'||k=='dt'||(k=='mg'&&(!page.mode||page.mode=='merge'))||(k=='ms'&&(page.sel.size||page.selA.size)))?'flex':'none';if(k=='mg')$('xn').textContent='Next';if(k=='dt')$('xn').textContent='Continue';if(k=='du')$('xn').textContent='Merge';if(k=='tr')$('xn').textContent='Recover ('+page.sel.size+')';if(k=='ms')$('xn').textContent='Next';$('eb').style.display=k=='pll'&&page.mode=='export'&&page.psel.size?'flex':'none';if(k=='pll')$('ebn').textContent=page.psel.size+' selected';fabU();if(!page){pg.style.display='none';return}const ids=D.map((d,i)=>i),bk='<div class="bk" id="bk" role="button" aria-label="Back">'+ic('go-back',28)+'</div>';let h;
 if(k=='pl'||k=='pll'||k=='ped'){h=plPage(k,bk)}
 else if(k=='tr'){h='<div class="hd">'+bk+'<div class="pt">Trash</div></div><div class="pl" style="padding:0 10px"><div class="nt" style="margin:0 8px 14px">Songs stay here for 15 days and are then deleted for good. Tick the songs you want back and press Recover. They return to their folder as songs that still need renaming.</div>'+(page.items.length?page.items.map(x=>'<div class="r" data-tr="'+encodeURIComponent(x.name)+'" style="gap:12px"><div class="dck'+(page.sel.has(x.name)?' on':'')+'">'+(page.sel.has(x.name)?ic('check',16):'')+'</div><div style="min-width:0;flex:1"><div class="t f-song">'+esc(x.title)+'</div><div class="s f-artist">'+esc(x.artist)+'</div></div><div style="font-size:12px;color:var(--muted);white-space:nowrap;padding-right:6px">'+x.days+(x.days==1?' day left':' days left')+'</div></div>').join(''):'<div style="padding:24px 12px;color:var(--muted);font-size:14px">The Trash is empty.</div>')+'<div style="height:100px"></div></div>'}
-else if(k=='du'){const G=page.gr,rowM=(i,c)=>'<div class="r'+(c?'':' dso')+'" '+(c?'data-dm="':'data-do="')+(c?'':'')+c+'" style="gap:10px;cursor:pointer">'+tl(0,D[i].p)+'<div style="min-width:0;flex:1"><div class="t f-song">'+esc(D[i].t)+'</div><div class="s f-artist">'+esc(D[i].a||'')+(D[i].al?' · '+esc(D[i].al):'')+'</div></div></div>';h='<div class="hd">'+bk+'<div class="pt">Duplicates ('+G.length+')</div>'+(page.sel.size?'<div id="dxr" role="button" aria-label="Remove from the list" style="margin-left:auto;width:40px;height:40px;border-radius:50%;background:#ff5c5c;display:flex;align-items:center;justify-content:center;color:var(--background);cursor:pointer">'+ic('minus',22)+'</div>':'')+'</div><div class="pl" style="padding:0 10px"><div class="nt" style="margin:0 8px 14px">The best copy of each song is on top. Tick the pairs you do not want to merge and press the red minus to take them off the list. Merge keeps the top song, gives it the tags it lacks and moves the others to the Trash.</div>'+G.map((g,n)=>'<div class="dg"><div style="display:flex;align-items:center;gap:6px"><div style="flex:1;min-width:0">'+rowM(g.m,n+'" data-dmi="'+g.m)+'</div><div class="dck'+(page.sel.has(n)?' on':'')+'" data-gs="'+n+'" style="margin-right:8px">'+(page.sel.has(n)?ic('check',16):'')+'</div></div>'+g.o.map(i=>rowM(i,0).replace('data-do="0"','data-do="'+n+':'+i+'"')).join('')+'</div>').join('')+'<div style="height:100px"></div></div>'}
+else if(k=='du'){const G=page.gr,rowM=(i,c)=>'<div class="r'+(c?'':' dso')+'" '+(c?'data-dm="':'data-do="')+(c?'':'')+c+'" style="gap:10px;cursor:pointer">'+tl(0,D[i].p)+'<div style="min-width:0;flex:1"><div class="t f-song">'+esc(D[i].t)+'</div><div class="s f-artist">'+esc(D[i].a||'')+(D[i].al?' · '+esc(D[i].al):'')+'</div></div></div>';const nR=G.filter(g=>g.rel).length;h='<div class="hd">'+bk+'<div class="pt">Duplicates ('+(G.length-nR)+(nR?' + '+nR+' related':'')+')</div>'+(page.sel.size?'<div id="dxr" role="button" aria-label="Remove from the list" style="margin-left:auto;width:40px;height:40px;border-radius:50%;background:#ff5c5c;display:flex;align-items:center;justify-content:center;color:var(--background);cursor:pointer">'+ic('minus',22)+'</div>':'')+'</div><div class="pl" style="padding:0 10px"><div class="nt" style="margin:0 8px 14px">The best copy of each song is on top. Tick the pairs you do not want to merge and press the red minus to take them off the list. Merge keeps the top song, gives it the tags it lacks and moves the others to the Trash.</div>'+G.map((g,n)=>(g.rel&&(n==0||!G[n-1].rel)?'<div style="height:30px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div class="nt" style="margin:18px 8px 14px">Possibly the same song. These look alike but something is different (an artist is missing, a typo, a slightly different length). Look at them before you merge: tick the ones that are not the same and take them off the list.</div>':'')+'<div class="dg"><div style="display:flex;align-items:center;gap:6px"><div style="flex:1;min-width:0">'+rowM(g.m,n+'" data-dmi="'+g.m)+'</div><div class="dck'+(page.sel.has(n)?' on':'')+'" data-gs="'+n+'" style="margin-right:8px">'+(page.sel.has(n)?ic('check',16):'')+'</div></div>'+g.o.map(i=>rowM(i,0).replace('data-do="0"','data-do="'+n+':'+i+'"')).join('')+'</div>').join('')+'<div style="height:100px"></div></div>'}
 else if(k=='dt'){const L=page.rt?page.un:page.ch,rowD=x=>{const d=D[x.i];return'<div class="r" style="cursor:default">'+tl(0,d.p)+'<div style="min-width:0;flex:1"><div class="t">'+esc(d.t)+'</div><div class="s">'+esc(d.a||'')+'</div></div>'+(x.y?'<div style="text-align:right;font-size:13px;white-space:nowrap;padding-right:6px"><div style="color:var(--muted)">'+(x.old||'none')+'</div><div style="color:var(--accent)">&rarr; '+x.y+'</div></div>':'')+'</div>'};h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs sm" style="padding:0"><span data-dtt="0" class="'+(page.rt?'':'on')+'">Changed ('+page.ch.length+')</span><span data-dtt="1" class="'+(page.rt?'on':'')+'">Not changed ('+page.un.length+')</span></div></div><div class="pl" style="padding:8px 10px">'+(L.length?L.map(rowD).join(''):'<div style="padding:24px 12px;color:var(--muted);font-size:14px">'+(page.rt?'Every song got a date.':'No dates were found.')+'</div>')+'<div style="height:100px"></div></div>'}
 else if(k=='rn'){h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs sm" style="padding:0"><span data-rt="0" class="'+(page.rt?'':'on')+'">Renamed songs</span><span data-rt="1" class="'+(page.rt?'on':'')+'">To review ('+(()=>{const g=revRows();return g.fail.length+g.tg.length})()+')</span></div></div>'+(page.rt?'':'<div class="srt"><span id="rcnt">'+ids.filter(i=>D[i].rn).length+(ids.filter(i=>D[i].rn).length==1?' song':' songs')+'</span><button id="psb" style="margin-left:auto">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button></div>')+'<div class="pl" id="pkl" style="padding:0 10px">'+(page.rt?rnReview():(()=>{const rr=ids.filter(i=>D[i].rn),so=a=>ord(a.map(i=>({t:D[i].t,i})),page.m).map(x=>x.gap?x:x.i),LR=x=>x.gap?'<div style="height:120px"></div>':rowH(x),nw=so(rr.filter(i=>!D[i].rc&&!D[i].web)),rcs=so(rr.filter(i=>D[i].rc)),wbs=so(rr.filter(i=>D[i].web&&!D[i].rc));if(!rr.length)return'<div style="padding:24px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs need renaming.</div>';return nw.map(LR).join('')+(nw.length&&rcs.length?'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>':'')+rcs.map(LR).join('')+(wbs.length?'<div style="height:120px"></div><div style="font-size:13px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;padding:0 8px 12px">Songs found online</div>'+wbs.map(LR).join(''):'')})())+'<div style="height:100px"></div></div>'}
 else if(k=='pk'){$('xn').textContent=page.mode=='pladd'||page.mode=='simpick'?'Add':page.mode=='simseed'?'Search':page.target!==undefined?'Save':'Next';const so=page.mode=='to'||page.mode=='alb',hd=page.mode=='simseed'?'<div class="pt">Find songs similar to…</div>':page.mode=='simpick'?'<div class="pt">Similar songs</div>':PLM()?'<div class="tabs" style="padding:0">'+['Songs','Artists'].map((n,j)=>'<span data-sub="'+j+'" class="'+(page.sub==j?'on':'')+'">'+n+'</span>').join('')+'</div>':page.mode=='albums'?'<div class="pt">Albums</div>':so?'<div class="pt">Songs</div>':'<div class="tabs" style="padding:0"><span data-sub="0" class="'+(page.sub==0?'on':'')+'">Songs</span><span data-sub="1" class="'+(page.sub==1?'on':'')+'">Albums</span></div>';h=page.open?'<div class="hd ov">'+bk+'</div><div class="pl ov" id="pkl" style="padding:64px 10px 0"></div>':'<div class="hd" style="justify-content:center;padding-bottom:0">'+hd+'</div>'+SR(page.q,'pq')+'<div class="srt"><button id="psb">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button><span style="margin-left:auto" id="pc2"></span></div><div class="pl" id="pkl" style="padding:0 10px"></div>'}
@@ -2890,7 +2983,7 @@ const a=e.target.closest('[data-a]');if(a){const n=decodeURIComponent(a.dataset.
 const rtb=e.target.closest('[data-rt]');if(rtb&&page){page.rt=+rtb.dataset.rt;renderPage();return}const dtb=e.target.closest('[data-dtt]');if(dtb&&page&&page.k=='dt'){page.rt=+dtb.dataset.dtt;renderPage();return}
 if(e.target.closest('#rtry')){rnRetry();return}
 const pall=e.target.closest('[data-pall]');if(pall){togAll(pall.dataset.pall.split(',').filter(Boolean).map(Number));page.open?fillDetail():fillPk();return}
-const arn=e.target.closest('#arn');if(arn&&page&&page.k=='ar'&&page.n!=='Unknown'){artEdit();return}const pkr=e.target.closest('[data-pkar]');if(pkr){const n=decodeURIComponent(pkr.dataset.pkar);page.open={k:'ar',n};renderPage();return}
+const arn=e.target.closest('#arn');if(arn&&page&&page.k=='ar'&&page.n!=='Unknown'){artNameEdit();return}const pkr=e.target.closest('[data-pkar]');if(pkr){const n=decodeURIComponent(pkr.dataset.pkar);page.open={k:'ar',n};renderPage();return}
 const pkp=e.target.closest('[data-pkpl]');if(pkp){const n=decodeURIComponent(pkp.dataset.pkpl);togSel(page.selP,n,'p:'+n);fillPk();return}
 const pll=e.target.closest('[data-pll]');if(pll){const n=decodeURIComponent(pll.dataset.pll);if(page.mode=='edit')openPlEd(n);else if(page.psel.size){page.psel.has(n)?page.psel.delete(n):page.psel.add(n);rp()}else plDownload([n]);return}
 const mg=e.target.closest('[data-mg]');if(mg){const n=decodeURIComponent(mg.dataset.mg);if(page.mode=='miss'||page.mode=='auto'){discStart(n);return}if(page.sel.has(n))page.sel.delete(n);else{if(page.mode=='miss')page.sel.clear();page.sel.add(n)}fillSimple();return}
@@ -3018,7 +3111,7 @@ const DG={};
 async function discGet(n,online){const k=skel(n);if(DG[k])return DG[k];const r=await api(online?'/api/discog':'/api/discog_cached',{artist:n});if(r&&r.albums)DG[k]=r;return r}
 let warming=false;
 async function warmDisc(names){if(warming)return;warming=true;try{for(const n of [...new Set((names||[]).filter(Boolean))]){if(DG[skel(n)])continue;const c=await api('/api/discog_cached',{artist:n});if(c&&c.albums){DG[skel(n)]=c;continue}const r=await api('/api/discog',{artist:n});if(r&&r.albums)DG[skel(n)]=r}}catch(e){}warming=false;refreshView()}
-md.addEventListener('click',e=>{if(e.target!==md)return;if(window.__qk&&window.__qk.on){window.__qk.cancel();return}if(srchOn){srchOn=false;srchTok++;md.style.display='none';toast('Canceled')}else if(tab==3&&!page)md.style.display='none'});
+md.addEventListener('click',e=>{if(e.target!==md)return;if(window.__qk&&window.__qk.on){window.__qk.cancel();return}if(srchOn){srchOn=false;srchTok++;md.style.display='none';toast('Canceled');if(window.srchX){const f=window.srchX;window.srchX=null;try{f()}catch(e){}}}else if(tab==3&&!page)md.style.display='none'});
 async function discStart(n){const tok=++srchTok;srch('Looking for albums by '+esc(n));let r=await api('/api/discog',{artist:n});if(r.error&&tok===srchTok)r=await api('/api/discog',{artist:n});if(tok!==srchTok)return;md.style.display='none';if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}DG[skel(n)]=r;go({k:'ms',artist:n,data:r,m:0,sel:new Set(),selA:new Set(),selMode:false})}
 
 /* ===== the albums of an artist: what you have (white), what is missing (grey) ===== */
@@ -3110,7 +3203,7 @@ function dlOpen(i){const d=D[i];if(!d)return;const ar=(d.a||'').trim(),al=(d.al|
 ls.addEventListener('click',e=>{if(e.target.closest('#dgo')){dgoGo();return}const x=e.target.closest('[data-ds]');if(x)dlOpen(+x.dataset.ds)});
 ls.addEventListener('keydown',e=>{if(e.target.id=='dq'&&e.key=='Enter'){e.preventDefault();dgoGo()}});
 function autoOrManual(){pop('<div style="font-size:18px;font-weight:500">Create new album</div><button class="bsv" id="am1" style="width:100%;margin:14px 0 10px;flex:none">Auto create</button><button class="bc" id="am2" style="width:100%;flex:none">Manual</button><div style="font-size:13px;color:var(--muted);margin-top:12px;line-height:1.45">Auto create builds the albums from songs you already have, using the album lists found online.</div>',()=>{$('am1').onclick=()=>{md.style.display='none';mergeArtists('auto')};$('am2').onclick=()=>{md.style.display='none';newAlbum()}})}
-function artEdit(){const old=page.n;pop('<div style="font-size:18px;font-weight:500;margin-bottom:12px">Artist name</div><input id="aen" class="in" style="width:100%;box-sizing:border-box" value="'+esc(old).replace(/"/g,'&quot;')+'"><div style="display:flex;gap:10px;margin-top:14px"><button class="bc" id="aec">Cancel</button><button class="bsv" id="aes" style="flex:1">Save</button></div>',()=>{const el=$('aen');el.focus();el.select();$('aec').onclick=()=>md.style.display='none';const sv=async()=>{const nn=el.value.trim();if(!nn||nn===old){md.style.display='none';return}const L=D.filter(d=>!d.rn&&(d.a||'Unknown')===old),had=D.some(d=>!d.rn&&d.a===nn&&!L.includes(d));L.forEach(d=>{d.a=nn});md.style.display='none';if(!await persist(L)){L.forEach(d=>{d.a=d._o.a});return}page.n=nn;render();renderPage();toast(had?'Merged into '+nn:'Renamed to '+nn)};$('aes').onclick=sv;el.onkeydown=ev=>{if(ev.key=='Enter')sv()}})}
+function artNameEdit(){const old=page.n;pop('<div style="font-size:18px;font-weight:500;margin-bottom:12px">Artist name</div><input id="aen" class="in" style="width:100%;box-sizing:border-box" value="'+esc(old).replace(/"/g,'&quot;')+'"><div style="display:flex;gap:10px;margin-top:14px"><button class="bc" id="aec">Cancel</button><button class="bsv" id="aes" style="flex:1">Save</button></div>',()=>{const el=$('aen');el.focus();el.select();$('aec').onclick=()=>md.style.display='none';const sv=async()=>{const nn=el.value.trim();if(!nn||nn===old){md.style.display='none';return}const L=D.filter(d=>!d.rn&&(d.a||'Unknown')===old),had=D.some(d=>!d.rn&&d.a===nn&&!L.includes(d));L.forEach(d=>{d.a=nn});md.style.display='none';if(!await persist(L)){L.forEach(d=>{d.a=d._o.a});return}page.n=nn;render();renderPage();toast(had?'Merged into '+nn:'Renamed to '+nn)};$('aes').onclick=sv;el.onkeydown=ev=>{if(ev.key=='Enter')sv()}})}
 function mergeArtists(mode){if((mode=='miss'||mode=='auto')&&page&&page.k=='ar'&&page.n!=='Unknown'){discStart(page.n);return}go({k:'mg',mode:mode||'merge',sel:new Set(page&&page.k=='ar'&&page.n!=='Unknown'?[page.n]:[])})}
 function mergeNext(){const sel=[...page.sel];if(sel.length<2){toast('Select at least two artists');return}
 pop('<div style="font-size:18px;font-weight:500">Merge '+sel.length+' artists</div><div style="font-size:13px;color:var(--muted);margin:12px 0 6px">Name for the merged artist (tap one to use it)</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">'+sel.map(n=>'<span class="mgc" data-n="'+encodeURIComponent(n)+'" style="background:var(--tile);border-radius:12px;padding:4px 10px;font-size:13px;cursor:pointer">'+esc(n)+'</span>').join('')+'</div><input class="in" id="mgn" autocomplete="off"><div style="display:flex;gap:10px;margin-top:14px"><button class="bc" id="mgx">Cancel</button><button class="bsv" id="mgs">Merge</button></div>',()=>{const i=$('mgn');cd.querySelectorAll('.mgc').forEach(c=>c.onclick=()=>{i.value=decodeURIComponent(c.dataset.n)});$('mgx').onclick=()=>{md.style.display='none'};$('mgs').onclick=()=>{const v=i.value.trim();if(!v){toast('Write the new artist name');return}md.style.display='none';mergeDo(new Set(sel),v)}})}
@@ -3208,7 +3301,7 @@ function copyTxt(t){try{if(navigator.clipboard&&navigator.clipboard.writeText){n
 async function openTrash(){const r=await api('/api/trash_list',{});go({k:'tr',items:(r&&r.items)||[],sel:new Set()})}
 async function trRecover(){const names=[...page.sel];if(!names.length)return;const r=await api('/api/trash_recover',{names});page=null;renderPage();await load();toast((r&&r.ok||0)+((r&&r.ok)==1?' song is back. It will show up in the rename list':' songs are back. They will show up in the rename list'))}
 async function dupStart(){const sc=scopeSet(),L=D.filter(d=>!d.rn&&d.p&&(!sc||sc.has(d.p)));if(!L.length){toast('There are no songs to check');return}
- const run=async()=>{pop('<div style="font-size:18px;font-weight:500">Looking for duplicates</div><div style="color:var(--muted);margin-top:12px;font-size:14px;line-height:1.45">Comparing titles and artists…</div>');const r=await api('/api/dup_find',{only:sc?[...sc]:null});md.style.display='none';if(!r||r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc((r&&r.error)||'Something went wrong')+'</div>'+okb());return}const by=pmap(),gr=[];(r.groups||[]).forEach(g=>{const m_=by.get(g.main),o=(g.others||[]).map(x=>by.get(x)).filter(x=>x!==undefined);if(m_!==undefined&&o.length)gr.push({m:m_,o,skip:new Set(),cv:g.cv||''})});if(!gr.length){toast('No duplicates found');return}go({k:'du',gr,sel:new Set()})};
+ const run=async()=>{const tk=++srchTok;pop('<div style="font-size:18px;font-weight:500">Looking for duplicates</div><div style="color:var(--muted);margin-top:12px;font-size:14px;line-height:1.45">Comparing titles and artists… Tap anywhere outside this box to cancel.</div>');srchOn=true;const st=await api('/api/dup_start',{only:sc?[...sc]:null});if(tk!==srchTok)return;if(!st||st.error){srchOn=false;md.style.display='none';pop('<div style="word-break:break-word">'+esc((st&&st.error)||'Something went wrong')+'</div>'+okb());return}window.srchX=()=>api('/api/dup_cancel',{id:st.id});let r=null;for(;;){const x=await api('/api/dup_status',{});if(tk!==srchTok)return;if(x&&!x.error&&x.id===st.id&&!x.running){r=x.res||{error:'The search stopped'};break}if(x&&!x.error&&x.id!==st.id){r={error:'The search was replaced by another one'};break}await new Promise(z=>setTimeout(z,600))}srchOn=false;window.srchX=null;md.style.display='none';if(r.cancelled)return;if(!r||r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc((r&&r.error)||'Something went wrong')+'</div>'+okb());return}const by=pmap(),gr=[];(r.groups||[]).forEach(g=>{const m_=by.get(g.main),o=(g.others||[]).map(x=>by.get(x)).filter(x=>x!==undefined);if(m_!==undefined&&o.length)gr.push({m:m_,o,skip:new Set(),cv:g.cv||'',rel:g.rel?1:0})});if(!gr.length){toast('No duplicates found');return}go({k:'du',gr,sel:new Set()})};
  if(!tagQ()&&L.some(d=>d.ma!='1')){pop('<div style="font-size:18px;font-weight:500">Delete duplicates</div><div style="font-size:14px;color:var(--muted);margin:12px 0 16px;line-height:1.5">This works best for songs that have already been renamed. It still checks every song you are looking at, renamed or not, and treats each one as if it had a title and an artist.</div><div style="display:flex;gap:10px"><button class="bc" id="dp1">Cancel</button><button class="bsv" id="dp2">Continue</button></div>',()=>{$('dp1').onclick=()=>{md.style.display='none'};$('dp2').onclick=()=>{md.style.display='none';run()}})}else run()}
 function dupMerge(){const G=page.gr,n=G.length,t=G.reduce((a,g)=>a+g.o.length,0);pop('<div style="text-align:center"><div style="font-size:18px;font-weight:500">Merge '+n+(n==1?' pair':' pairs')+'?</div><div style="font-size:14px;color:var(--muted);margin:12px 0 16px;line-height:1.5">The top song of each pair keeps its tags and gets the ones it lacks. '+t+(t==1?' extra copy goes':' extra copies go')+' to the Trash, where you can find '+(t==1?'it':'them')+' for 15 days.</div><button class="bsv" id="dm1" style="width:100%;margin-bottom:10px;flex:none">Merge</button><button class="bc" id="dm2" style="width:100%;flex:none">Cancel</button></div>',()=>{$('dm2').onclick=()=>{md.style.display='none'};$('dm1').onclick=async()=>{pn.style.display='none';cur=-1;pend={};const gs=G.map(g=>({main:D[g.m].p,others:g.o.map(i=>D[i].p),skip:[...g.skip]}));md.style.display='none';pop('<div style="font-size:18px;font-weight:500">Merging</div><div style="color:var(--muted);margin-top:12px;font-size:14px">Moving the extra copies to the Trash…</div>');const r=await api('/api/dup_merge',{groups:gs});md.style.display='none';page=null;renderPage();await load();toast(r&&r.error?r.error:(r.trashed||0)+((r.trashed||0)==1?' extra copy moved':' extra copies moved')+' to the Trash')}})}
 function pgDupClick(e){if(page.k=='tr'){const r=e.target.closest('[data-tr]');if(!r)return false;const n=decodeURIComponent(r.dataset.tr);page.sel.has(n)?page.sel.delete(n):page.sel.add(n);rp();return true}
@@ -3248,7 +3341,7 @@ function baseL(c){return String(c||'').normalize('NFD').replace(/[\u0300-\u036f]
 const pkScr=()=>page&&((page.k=='pk'&&!page.open)||page.k=='pa'||page.k=='mg'||page.k=='el'||page.k=='pll'||(page.k=='rn'&&!page.rt))?$('pkl'):null,SC=()=>pkScr()||ls,SM=()=>pkScr()?page.m:m;
 function alpha(){return SM()==2?GRK.concat(LAT):LAT.concat(GRK)}
 function hasIx(){return SM()!=0&&(!!pkScr()||(!page&&(tab<3||tab==4)))}
-function ftPos(){if(!hasIx()&&ixOn){ixOn=false;ix.style.display='none';bb.style.display='none'}const h=SC().clientHeight,sh=SC().scrollHeight;if(sh<=h+4){ft.style.opacity=0;return false}const th=Math.max(40,h*h/sh),top=SC().getBoundingClientRect().top;ft.style.height=th+'px';ft.style.top=(top+(SC().scrollTop/(sh-h))*(h-th))+'px';return true}
+function ftPos(){if(page&&!pkScr()){ft.style.opacity=0;ixOn=false;ix.style.display='none';bb.style.display='none';return false}if(!hasIx()&&ixOn){ixOn=false;ix.style.display='none';bb.style.display='none'}const h=SC().clientHeight,sh=SC().scrollHeight;if(sh<=h+4){ft.style.opacity=0;return false}const th=Math.max(40,h*h/sh),top=SC().getBoundingClientRect().top;ft.style.height=th+'px';ft.style.top=(top+(SC().scrollTop/(sh-h))*(h-th))+'px';return true}
 function hideLater(){clearTimeout(hT);hT=setTimeout(()=>{ft.style.opacity=0;sT=0},3000)}
 function buildMap(){const L=alpha(),sc=SC(),lt=sc.getBoundingClientRect().top,seen={},ent=[];sc.querySelectorAll('.r,.ab2').forEach(r=>{if(r.closest('#dym'))return;const te=r.querySelector('.t')||r.querySelector('.an');if(!te)return;const c=baseL((te.textContent.trim()[0]||'')),i=L.indexOf(c);if(i<0||seen[c])return;seen[c]=1;ent.push({i,top:r.getBoundingClientRect().top-lt+sc.scrollTop})});ent.sort((x,y)=>x.i-y.i);lmap=ent}
 function posNow(){const L=alpha();if(!lmap)buildMap();if(!lmap.length)return{pos:0,cur:L[0]};const s=SC().scrollTop+4;let k=0;for(let j=0;j<lmap.length;j++)if(lmap[j].top<=s)k=j;const e=lmap[k],n=lmap[k+1];let pos=e.i;if(n&&n.top>e.top)pos=e.i+Math.max(0,Math.min(1,(s-e.top)/(n.top-e.top)))*(n.i-e.i);pos=Math.max(0,Math.min(L.length-1,pos));return{pos,cur:L[Math.round(pos)]||L[e.i]}}
@@ -3261,6 +3354,7 @@ d.style.height=STEP+'px';d.style.lineHeight=STEP+'px';d.style.fontSize='15px';d.
 function bubPos(){if(drag&&hasIx()&&ixOn){bb.textContent=curL;bb.style.display='flex';bb.style.top=Math.max(SC().getBoundingClientRect().top,parseFloat(ft.style.top)-8)+'px'}else bb.style.display='none'}
 function ixShow(){ixOn=true;clearTimeout(ixT);cancelAnimationFrame(raf);const step=()=>{if(!ixOn)return;ftPos();drawIx();bubPos();raf=requestAnimationFrame(step)};step()}
 function ixKeep(){clearTimeout(ixT);ixT=setTimeout(()=>{if(!drag){ixOn=false;ix.style.display='none';bb.style.display='none'}},700)}
+window.thDrag=()=>drag||Date.now()-(window.thUp||0)<300;
 ls.addEventListener('scroll',()=>{if(ixOn&&!drag)ixKeep();if(!ftPos()||drag)return;const n=Date.now();if(!sT||n-lastS>250)sT=n;lastS=n;if(n-sT>=700)ft.style.opacity=1;hideLater()});
 /* ===== the top bar (tabs + search) FOLLOWS YOUR FINGER: scroll down slowly and it hides slowly, scroll up fast and it
    comes back fast. When you stop with the bar half-way: more than half visible = it opens fully, less = it hides.
@@ -3280,7 +3374,10 @@ function apply(o){off=clamp(o,0,H);hw.style.maxHeight=(H-off)+'px';hw.style.opac
   tp.style.minHeight=(H&&!root.hasAttribute('data-compact'))?(noSearch?'0px':'calc(var(--top-size,20) * 1% * '+(1-off/H).toFixed(4)+')'):''}
 function size(){const n=measure();if(n>20&&n!==H){H=n;apply(off)}else if(H===0&&n>0){H=n;apply(0)}}
 function snapTo(target){clearTimeout(tm);if(Math.abs(off-target)<.5){apply(target);return}
-  snapping=true;const ms=animOn()?TB('snapMs',220):110;tp.style.setProperty('--hw-snap',ms+'ms');tp.classList.add('snap');apply(target);
+  snapping=true;const ms=animOn()?TB('snapMs',220):110;tp.style.setProperty('--hw-snap',ms+'ms');tp.classList.add('snap');
+  /* the bar opening / closing must not move the songs: the list is nudged back by exactly as much as its top edge moved */
+  let pt=ls.getBoundingClientRect().top;const t0=Date.now(),hold=()=>{const nt=ls.getBoundingClientRect().top;if(nt!==pt){ls.scrollTop+=nt-pt;pt=ls.getBoundingClientRect().top}if(Date.now()-t0<ms+60)requestAnimationFrame(hold)};
+  apply(target);requestAnimationFrame(hold);
   clearTimeout(sn);sn=setTimeout(()=>{tp.classList.remove('snap');snapping=false;last=ls.scrollTop},ms+40)}
 function settle(){if(touching||snapping||off<=0||off>=H)return;snapTo((1-off/H)>=TB('showIfVisible',.5)?0:H)}
 function grab(){if(!snapping)return;   /* a finger touches the bar while it is still moving: freeze it where it is */
@@ -3317,6 +3414,7 @@ const end=()=>{touching=false;clearTimeout(tm);tm=setTimeout(settle,TB('settleMs
 ls.addEventListener('touchend',end,{passive:true});ls.addEventListener('touchcancel',end,{passive:true});
 ls.addEventListener('scroll',()=>{const t=ls.scrollTop;
   if(snapping||(fresh&&!touching)){last=t;return}
+  if(window.thDrag&&thDrag()){last=t;clearTimeout(tm);return}   /* dragging the scroll bar on the right: the top bar stays exactly as it is */
   const d=t-last;last=t;if(!d||!H)return;
   if(t<=0){if(off)snapTo(0);return}
   apply(off+d*TB('follow',1));last=ls.scrollTop;   /* read back: the list getting taller must not count as the finger moving */
@@ -3482,7 +3580,7 @@ pick=function(i){
 ft.onpointerdown=e=>{drag=true;ft.setPointerCapture(e.pointerId);y0=e.clientY;s0=SC().scrollTop;ft.style.opacity=1;clearTimeout(hT);if(hasIx())ixShow();e.preventDefault()};
 ft.onpointermove=e=>{if(!drag)return;const h=SC().clientHeight,sh=SC().scrollHeight,th=ft.offsetHeight;SC().scrollTop=s0+(e.clientY-y0)*(sh-h)/(h-th);ftPos()};
 pg.addEventListener('scroll',e=>{if(!pkScr()||e.target!==pkScr())return;if(ixOn&&!drag)ixKeep();if(!ftPos()||drag)return;const n=Date.now();if(!sT||n-lastS>250)sT=n;lastS=n;if(n-sT>=700)ft.style.opacity=1;hideLater()},true);
-ft.onpointerup=ft.onpointercancel=()=>{drag=false;hideLater();if(ixOn)ixKeep()};
+ft.onpointerup=ft.onpointercancel=()=>{drag=false;window.thUp=Date.now();hideLater();if(ixOn)ixKeep()};
 async function load(){const r=await api('/api/songs'+(vf?'?f=dest':''));ST=Object.assign(ST,await api('/api/settings'));if(r.error||!Array.isArray(r)){D=[];render();pop('<div style="word-break:break-word">'+esc(r.error||'Could not read the songs')+'</div>'+okb());return}
 D=r.map(s=>{const d={p:s.path,t:s.title,a:s.artist,al:s.album,g:s.genre,y:(String(s.year||'').match(/^\d{4}/)||[''])[0],tr:/^\d+$/.test(s.track||'')?s.track:'',len:s.len,f:FM[s.format]||s.format,sz:s.size,added:s.added,ma:s.ma||''};d._o=snap(d);return d}).sort((a,b)=>b.added-a.added);artV=Date.now();cur=-1;render();if(page)renderPage()}
 /* ================= playlists ================= */
@@ -3614,8 +3712,8 @@ function matchSong(t,a){const X=mIdx(),q=wset(a?t+' '+a:t),qs=new Set(q),qk=wkey
 function similarPl(addTo){md.style.display='none';go(np({k:'pk',mode:'simseed',addTo:!!addTo}))}
 async function simSearch(){const p=page;if(!p.sel.size){toast('Pick a song first');return}
  const i=[...p.sel][0],d=D[i],t=String(d.t),k=t.lastIndexOf(' - '),title=k>0?t.slice(0,k):t,artist=d.a||(k>0?t.slice(k+3).split(', ')[0]:'');
- pop('<div style="font-size:18px;font-weight:500">Searching…</div><div style="display:flex;align-items:center;gap:10px;margin-top:16px;color:var(--muted);font-size:14px"><span class="spn"></span>Asking music websites for similar songs</div>');
- const r=await api('/api/pl_similar',{title,artist});
+ const tk=++srchTok;pop('<div style="font-size:18px;font-weight:500">Searching…</div><div style="display:flex;align-items:center;gap:10px;margin-top:16px;color:var(--muted);font-size:14px"><span class="spn"></span>Asking music websites for similar songs</div><div style="color:var(--muted);margin-top:12px;font-size:13px">Tap anywhere outside this box to cancel.</div>');srchOn=true;
+ const r=await api('/api/pl_similar',{title,artist});if(tk!==srchTok)return;srchOn=false;
  if(r.error||!r.items){pop('<div style="word-break:break-word">'+esc(r.error||'Nothing found')+'</div>'+okb());return}
  const have=new Set(p.addTo&&p.prev?p.prev.rows.map(x=>x.i):[]),ids=[],seen=new Set([i]),miss=[];
  r.items.forEach(x=>{const j=matchSong(x.t,x.a);if(j>=0){if(!seen.has(j)&&!have.has(j)){seen.add(j);ids.push(j)}}else miss.push(x.a?x.t+' - '+x.a:x.t)});
