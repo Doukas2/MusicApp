@@ -830,11 +830,27 @@ def name_for(p, title):
     if not t or want == os.path.basename(p) or len(want.encode("utf-8")) > 250: return ""
     return os.path.join(os.path.dirname(p), want)
 
+def move_name(old, new):
+    """Rename old to new inside one folder; returns '' when done, else why not.
+    It goes through a temporary name, because phone storage ignores a rename that only changes capital letters."""
+    folder, name = os.path.split(new)
+    tmp = os.path.join(folder, "rn-tmp-%s%s" % (os.urandom(4).hex(), os.path.splitext(old)[1]))
+    try:
+        if name in os.listdir(folder or "."): return "another file already has this name"
+        os.rename(old, tmp)
+        try:
+            taken = os.path.exists(new)    # the old file is out of the way, so this can only be a different one
+            os.rename(tmp, old if taken else new)
+        except OSError:
+            os.rename(tmp, old); raise
+        if taken: return "another file already has this name"
+    except OSError:
+        log_exc("rename " + os.path.basename(old)); return "the phone refused the new name"
+    return ""
+
 def rename_to_title(p, title):
     np_ = name_for(p, title)
-    if not np_ or (os.path.exists(np_) and not os.path.samefile(p, np_)): return p
-    try: os.rename(p, np_)
-    except OSError: log_exc("file name follows title"); return p
+    if not np_ or move_name(p, np_): return p
     MOVED[p] = np_; MOVED.pop(np_, None)
     return np_
 
@@ -852,7 +868,8 @@ def after_move(moved, changed):
     try:
         if moved: pl_remap(list(moved.items()))
     except Exception: log_exc("playlists after rename")
-    media_scan(changed + list(moved))
+    new = {p.casefold() for p in changed}    # an old name that differs only in capitals would be listed twice
+    media_scan(changed + [p for p in moved if p.casefold() not in new])
 
 def name_check():
     """Renamed songs whose file name is not their title."""
@@ -864,13 +881,16 @@ def name_check():
     return {"items": out}
 
 def name_fix(paths):
-    moved = {}
+    moved, left = {}, []
     for p in paths:
-        if os.path.exists(p):
-            np_ = rename_to_title(p, read_song(p)["title"])
-            if np_ != p: moved[p] = np_
+        if not os.path.exists(p): left.append({"name": os.path.basename(p), "why": "the file is no longer there"}); continue
+        np_ = name_for(p, read_song(p)["title"])
+        if not np_: continue
+        why = move_name(p, np_)
+        if why: left.append({"name": os.path.basename(p), "why": why}); continue
+        moved[p] = np_; MOVED[p] = np_; MOVED.pop(np_, None)
     after_move(moved, list(moved.values()))
-    return {"ok": len(moved), "left": len(paths) - len(moved)}
+    return {"ok": len(moved), "left": left}
 
 def write_tags(path, tags):
     f = mutagen.File(path, easy=True)
@@ -1080,8 +1100,7 @@ def _apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
         if not p or not os.path.exists(p): continue
         try:
             np_ = os.path.join(os.path.dirname(p), rc["new"])
-            if np_ != p and not os.path.exists(np_): os.rename(p, np_)
-            else: np_ = p
+            if np_ == p or move_name(p, np_): np_ = p
             tags = {"title": rc.get("title", ""), "artist": rc.get("artist", "")}; tags.update(rc.get("tags") or {})
             write_tags(np_, tags); mark(np_); updated += 1; rcmv.append((p, np_))
         except Exception: pass
@@ -1101,8 +1120,8 @@ def _apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
             elif old_ != src: continue          # already renamed by the normal step
             np_ = os.path.join(os.path.dirname(src), new)
             if np_ != old_:
-                if os.path.exists(np_) and not os.path.samefile(old_, np_): log("not renamed, name already taken: %s -> %s" % (old_, new)); continue
-                os.rename(old_, np_)
+                why_ = move_name(old_, np_)
+                if why_: log("not renamed, %s: %s -> %s" % (why_, old_, new)); continue
             mv["new"] = new
             if e: e["new"] = new
             if old_ == src:
@@ -3995,7 +4014,8 @@ async function nameFix(){pop('<div style="color:var(--muted)">Checking your song
  pop('<div style="font-size:18px;font-weight:500">'+L.length+' file names to change</div><div style="font-size:12px;color:var(--muted);margin:4px 0 10px">Tap a song to leave it as it is.</div><div style="max-height:50vh;overflow-y:auto">'+L.map((f,k)=>'<div data-nf="'+k+'" style="padding:8px 0;border-bottom:.5px solid var(--separator);word-break:break-word"><div style="font-size:12px;color:var(--muted)">'+esc(f.old)+'</div><div>'+esc(f.new)+'</div></div>').join('')+'</div><div style="display:flex;gap:10px;margin-top:12px"><button class="bc" id="nfc" style="flex:1">Cancel</button><button class="bsv" id="nfs" style="flex:1">Rename files</button></div>',()=>{
   document.querySelectorAll('[data-nf]').forEach(el=>el.onclick=e=>{e.stopPropagation();const k=+el.dataset.nf;off.has(k)?off.delete(k):off.add(k);el.style.opacity=off.has(k)?'.35':'1'});
   $('nfc').onclick=()=>{md.style.display='none'};
-  $('nfs').onclick=async()=>{pop('<div style="color:var(--muted)">Renaming files…</div>');const y=await api('/api/name_fix',{paths:L.filter((f,k)=>!off.has(k)).map(f=>f.path)});md.style.display='none';await load();toast(y.error||(y.ok+' renamed'+(y.left?', '+y.left+' left (name taken or too long)':'')))}})}
+  $('nfs').onclick=async()=>{pop('<div style="color:var(--muted)">Renaming files…</div>');const y=await api('/api/name_fix',{paths:L.filter((f,k)=>!off.has(k)).map(f=>f.path)});md.style.display='none';await load();const lf=y.left||[];if(y.error||!lf.length){toast(y.error||y.ok+' renamed');return}
+   pop('<div style="font-size:18px;font-weight:500">'+y.ok+' renamed, '+lf.length+' left as before</div><div style="max-height:50vh;overflow-y:auto;margin-top:8px">'+lf.map(f=>'<div style="padding:8px 0;border-bottom:.5px solid var(--separator);word-break:break-word"><div>'+esc(f.name)+'</div><div style="font-size:12px;color:var(--muted)">'+esc(f.why)+'</div></div>').join('')+'</div><div style="display:flex;margin-top:12px"><button class="bc" id="nfx" style="flex:1">Close</button></div>',()=>{$('nfx').onclick=()=>{md.style.display='none'}})}})}
 async function untagRenamed(){const n=D.filter(d=>!d.rn&&d.ma=='1').length;if(!n){toast('No song has the tag');return}
  pop('<div style="font-size:18px;font-weight:500">Removing the tag</div><div style="color:var(--muted);margin-top:12px;font-size:14px">Taking the "renamed" tag off '+n+(n==1?' song':' songs')+'…</div>');
  const r=await api('/api/unmark_renamed',{});md.style.display='none';await load();if(tab==3)renderSet();toast(r&&r.error?r.error:'Tag removed from '+((r&&r.ok)||0)+' songs')}
