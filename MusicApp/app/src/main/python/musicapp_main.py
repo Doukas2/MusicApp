@@ -3272,12 +3272,13 @@ async function suggestions(){const L=D.filter(d=>!d.rn),S=[],K=x=>nz(x).replace(
  const nd=L.filter(d=>badY(d.y)&&!d.dm).length;if(nd)add('nodate','Add dates to '+many(nd,'without one'),()=>dateScan());
  A.map(a=>[a,songsOf(a).length]).filter(x=>x[1]>=5).sort((x,y)=>y[1]-x[1]).slice(0,5).forEach(([a])=>add('miss:'+K(a),'See which songs by '+a+' you are missing',()=>discStart(a)));
  const off=new Set(((await api('/api/sg',{}))||{}).off||[]);return S.filter(x=>!off.has(x.k))}
-/* shows which songs would be added; nothing is written until Add is pressed */
-function albAsk(n,c){go({k:'al',n});const off=new Set();
- pop('<div style="font-size:18px;font-weight:500">Add to "'+esc(n)+'"?</div><div style="font-size:12px;color:var(--muted);margin:4px 0 10px">Tap a song to leave it out.</div><div style="max-height:50vh;overflow-y:auto">'+c.map((x,k)=>'<div class="r" data-ak="'+k+'" style="padding:8px"><div style="min-width:0"><div class="t">✓ '+esc(D[x.i].t)+'</div><div class="s">Track '+esc(String(x.n))+'</div></div></div>').join('')+'</div><div style="display:flex;gap:10px;margin-top:12px"><button class="bc" id="akx" style="flex:1">Cancel</button><button class="bsv" id="aks" style="flex:1">Add</button></div>',()=>{
-  document.querySelectorAll('[data-ak]').forEach(el=>el.onclick=e=>{e.stopPropagation();const k=+el.dataset.ak;off.has(k)?off.delete(k):off.add(k);el.style.opacity=off.has(k)?'.4':'1';el.querySelector('.t').textContent=(off.has(k)?'':'✓ ')+D[c[k].i].t});
-  $('akx').onclick=()=>{md.style.display='none'};
-  $('aks').onclick=async()=>{md.style.display='none';const L=c.filter((x,k)=>!off.has(k));if(!L.length)return;page.cand=L;await updApply()}})}
+/* the songs are shown in the album first; nothing is written until Save. Leaving the album cancels */
+function albAsk(n,c){go({k:'al',n});const P=page,L=c.map(x=>D[x.i]),old=L.map(snap);
+ c.forEach(x=>{const d=D[x.i];d.al=n;d.tr=String(x.n);if(x.y&&!d.y)d.y=x.y});P.cand=[];renderPage();render();
+ const bar=document.createElement('div');bar.className='rb';bar.style.cssText='display:flex;position:fixed;left:0;right:0;bottom:0;z-index:50';bar.innerHTML='<button class="bc">Cancel</button><button class="bsv">Save</button>';document.body.appendChild(bar);
+ let open_=true;const close=()=>{open_=false;clearInterval(w);bar.remove()},revert=()=>{close();L.forEach((d,i)=>Object.assign(d,old[i]));render();if(page)renderPage()},w=setInterval(()=>{if(open_&&page!==P)revert()},200);
+ const [no,yes]=bar.children;no.onclick=revert;
+ yes.onclick=async()=>{close();if(!await persist(L)){revert();return}render();if(page)renderPage();toast(L.length+(L.length==1?' song':' songs')+' added')}}
 async function suggestPop(){pop('<div style="font-size:18px;font-weight:500">Suggestions</div><div style="color:var(--muted);margin-top:12px">Looking through your songs…</div>');await new Promise(k=>setTimeout(k,60));let S=await suggestions();if(md.style.display=='none')return;const sel=new Set();let held=false,t=null;
  const draw=()=>pop('<div style="font-size:18px;font-weight:500">Suggestions</div><div style="font-size:12px;color:var(--muted);margin:4px 0 10px">Tap to preview. Hold to select.</div><div style="max-height:55vh;overflow-y:auto">'+(S.map((x,k)=>'<button class="bt" data-sg="'+k+'" style="display:block;width:100%;padding:12px;margin-bottom:8px;text-align:left;user-select:none'+(sel.has(k)?';background:var(--highlight);outline:1px solid var(--accent)':'')+'">'+(sel.has(k)?'✓ ':'')+esc(x.t)+'</button>').join('')||'<div style="color:var(--muted);padding:12px 0">No suggestions right now.</div>')+'</div><div style="display:flex;gap:10px;margin-top:10px"><button class="bc" id="sgx" style="flex:1">Close</button>'+(sel.size?'<button class="bsv" id="sgr" style="flex:1">Remove ('+sel.size+')</button>':'')+'</div>',()=>{
   $('sgx').onclick=()=>{md.style.display='none'};
