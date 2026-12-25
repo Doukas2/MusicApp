@@ -2945,7 +2945,8 @@ function albs(){const M=new Map();D.forEach(d=>{if(!d.al||d.rn)return;const o=M.
 function artists(){const M=new Map();D.forEach(d=>{if(d.rn)return;const k=d.a||'Unknown',o=M.get(k)||{t:k,n:0,al:new Set(),p:''};o.n++;if(d.al)o.al.add(d.al);if(!o.p&&d.p)o.p=d.p;M.set(k,o)});return[...M.values()].map(o=>({t:o.t,p:o.p,s:o.al.size+(o.al.size==1?' album':' albums')+' | '+o.n+(o.n==1?' track':' tracks')+pctOf(o.t)}))}
 const nz=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/ς/g,'σ');const flt=(a,s)=>s?a.filter(x=>nz(x.t+' '+(x.s||'')).includes(nz(s))):a;
 const G2L={α:'a',β:'v',γ:'g',δ:'d',ε:'e',ζ:'z',η:'i',θ:'th',ι:'i',κ:'k',λ:'l',μ:'m',ν:'n',ξ:'x',ο:'o',π:'p',ρ:'r',σ:'s',τ:'t',υ:'y',φ:'f',χ:'ch',ψ:'ps',ω:'o'};
-function skel(s){let x=nz(s).replace(/ου/g,'u').replace(/μπ/g,'b').replace(/ντ/g,'d').replace(/γγ/g,'ng').replace(/τσ/g,'ts').replace(/αυ/g,'av').replace(/ευ/g,'ev').replace(/[α-ω]/g,c=>G2L[c]||c);x=x.replace(/ph/g,'f').replace(/th/g,'t').replace(/kh|ch/g,'x').replace(/ou/g,'u').replace(/ei|oi|ee|ii|y/g,'i').replace(/w/g,'v').replace(/[^a-z0-9]/g,'').replace(/(.)\1+/g,'$1');return x}
+var SKM=new Map(),PCT=new Map();function skel(s){let v=SKM.get(s);if(v===undefined){v=skel0(s);SKM.set(s,v)}return v}
+function skel0(s){let x=nz(s).replace(/ου/g,'u').replace(/μπ/g,'b').replace(/ντ/g,'d').replace(/γγ/g,'ng').replace(/τσ/g,'ts').replace(/αυ/g,'av').replace(/ευ/g,'ev').replace(/[α-ω]/g,c=>G2L[c]||c);x=x.replace(/ph/g,'f').replace(/th/g,'t').replace(/kh|ch/g,'x').replace(/ou/g,'u').replace(/ei|oi|ee|ii|y/g,'i').replace(/w/g,'v').replace(/[^a-z0-9]/g,'').replace(/(.)\1+/g,'$1');return x}
 let DYM=[];const fz=(a,s)=>{if(!s)return[];const k=skel(s);return k.length>=3?a.filter(x=>{const tx=x.t+' '+(x.s||'');return !nz(tx).includes(nz(s))&&skel(tx).includes(k)}):[]};
 function ord(a,mm){if(!mm)return a;const L=a.filter(x=>!gr(x)).sort((x,y)=>lk(x.t).localeCompare(lk(y.t),'en',{sensitivity:'base'})),G=a.filter(gr).sort((x,y)=>lk(x.t).localeCompare(lk(y.t),'el',{sensitivity:'base'})),g=L.length&&G.length?[{gap:1}]:[];return mm==1?[...L,...g,...G]:[...G,...g,...L]}
 let tagF=false;const tagQ=()=>tab==0&&tagF;   /* typing one of these words shows only the songs with the 'renamed' tag */
@@ -3027,7 +3028,7 @@ function discard(real){if(real){if(cur>=0&&D[cur])delete D[cur].dr}else if(open(
 function chkSync(){if(page&&page.chk&&!D.some(d=>d.rn&&d.dr))page.chk=0;$('rs').textContent=page&&page.chk?'Save all changes':(page&&page.retry?'Try again':'Save')}
 function closeP(){dupC=null;discard();pn.style.display='none';render();if(page)rp()}
 function pick(i){if(open()&&i===cur){closeP();return}if(open())discard();openP(i)}
-async function persist(list){const ch=(list||D).filter(d=>d.p&&d._o&&['t','a','al','g','y','tr'].some(k=>d[k]!==d._o[k]));if(!ch.length)return true;const r=await api('/api/tags_bulk',{items:ch.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return false}undoPush(ch);ch.forEach(d=>d._o=snap(d));return true}
+async function persist(list){const ch=(list||D).filter(d=>d.p&&d._o&&['t','a','al','g','y','tr'].some(k=>d[k]!==d._o[k]));if(!ch.length)return true;const r=await api('/api/tags_bulk',{items:ch.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return false}undoPush(ch);PCT.clear();ch.forEach(d=>d._o=snap(d));return true}
 const UNDO=(()=>{try{return JSON.parse(localStorage.getItem('retag_undo')||'[]').slice(-5)}catch(e){return[]}})();
 const undoSave=()=>{try{localStorage.setItem('retag_undo',JSON.stringify(UNDO))}catch(e){}};
 function undoPush(ch){UNDO.push({k:'t',L:ch.map(d=>({p:d.p,v:Object.assign({},d._o)}))});while(UNDO.length>5)UNDO.shift();undoSave()}
@@ -3258,29 +3259,24 @@ let warmAB=false;
 async function warmAlbums(){if(warmAB)return;warmAB=true;try{const seen=new Set();for(const a of albs()){const L=D.filter(d=>!d.rn&&d.al===a.n),cnt={};L.forEach(d=>{cnt[d.a]=(cnt[d.a]||0)+1});const art=Object.keys(cnt).sort((x,y)=>cnt[y]-cnt[x])[0];if(!art||seen.has(skel(art)))continue;seen.add(skel(art));await discGet2(art,true)}}catch(e){}warmAB=false;refreshView()}
 async function albFind(artist,album){const x=await api('/api/album_find',{artist,album});return x&&x.tracks?x:null}
 /* share of an artist's known songs that are on the phone (only for artists already looked up online) */
-function pctOf(a){const c=DG[skel(a)];if(!c||!c.albums)return'';const T=new Map();c.albums.forEach(x=>(x.tracks||[]).forEach(t=>T.set(skel(t.title),t.title)));if(!T.size)return'';const own=songsOf(a).map(i=>D[i]);const have=[...T.values()].filter(t=>own.some(d=>sameT(d.t,t))).length;return' | '+Math.round(100*have/T.size)+'%'}
+function pctOf(a){const c=DG[skel(a)];if(!c||!c.albums)return'';if(PCT.has(a))return PCT.get(a);const T=new Map();c.albums.forEach(x=>(x.tracks||[]).forEach(t=>T.set(skel(t.title),t.title)));if(!T.size)return'';const own=songsOf(a).map(i=>D[i]);const have=[...T.values()].filter(t=>own.some(d=>sameT(d.t,t))).length;const v=' | '+Math.round(100*have/T.size)+'%';PCT.set(a,v);return v}
 let pctDone=0;async function warmPct(){if(pctDone)return;pctDone=1;for(const a of artists())await discGet2(a.t,false);if(tab==1)render()}
 /* suggestions: tap one to see it done, then Confirm or Cancel; hold one to select and remove for good */
 async function suggestions(){const L=D.filter(d=>!d.rn),S=[],K=x=>nz(x).replace(/[^\p{L}\p{N}]/gu,''),A=artists().map(x=>x.t).filter(x=>x!=='Unknown'),used=new Set();
  const add=(k,t,run)=>S.push({k,t,run}),many=(k,w)=>k+(k==1?' song ':' songs ')+w;
- A.forEach((a,i)=>A.slice(i+1).forEach(b=>{if(used.has(a)||used.has(b)||!(K(a)==K(b)||keyEq(skel(a),skel(b))))return;used.add(b);const [keep,old]=songsOf(a).length>=songsOf(b).length?[a,b]:[b,a];
-  add('merge:'+K(a)+':'+K(b),'Merge "'+old+'" into "'+keep+'"',()=>preview(songsOf(old).map(i=>D[i]),d=>{const P=tparts(d.t);if(P.list.length)d.t=P.head+' - '+[...new Set(P.list.map(x=>nz(x)==nz(old)?keep:x))].join(', ');if(d.a===old)d.a=keep},{k:'ar',n:keep}))}));
- for(const al of albs()){const c=await albCand(al.n,false);if(!c.length)continue;const M=new Map(c.map(x=>[D[x.i],x]));
-  add('album:'+K(al.n),'Add '+many(c.length,'to the album "'+al.n+'"'),()=>preview([...M.keys()],d=>{const x=M.get(d);d.al=al.n;d.tr=String(x.n);if(x.y&&!d.y)d.y=x.y},{k:'al',n:al.n}))}
+ const G=[];A.filter(a=>!/[,&]/.test(a)).map(a=>({a,n:songsOf(a).length,k:K(a),s:skel(a)})).sort((x,y)=>y.n-x.n).forEach(x=>{const g=G.find(g=>g[0].k==x.k||keyEq(g[0].s,x.s));if(g)g.push(x);else G.push([x])});
+ G.filter(g=>g.length>1).forEach(g=>{const N=g.map(x=>x.a);add('merge:'+g.map(x=>x.k).sort().join('+'),'Merge artists: '+N.join(' / '),()=>{go({k:'mg',mode:'merge',sel:new Set(N)});mergeNext()})});
+ const AL=albs(),C=await Promise.all(AL.map(al=>albCand(al.n,false)));AL.forEach((al,i)=>{const c=C[i];if(c.length)add('album:'+K(al.n),'Add '+many(c.length,'to the album "'+al.n+'"'),()=>{go({k:'al',n:al.n});page.cand=c;const u=$('updbtn');if(u)u.click()})});
  const T=new Map();L.forEach(d=>T.set(K(d.t),(T.get(K(d.t))||0)+1));if([...T.values()].some(v=>v>1))add('dups','Check for duplicate songs',()=>dupStart());
  const na=L.filter(d=>!d.a||d.a==='Unknown').length;if(na)add('noartist','Rename '+many(na,'with no artist'),()=>quick());
  const nd=L.filter(d=>badY(d.y)&&!d.dm).length;if(nd)add('nodate','Add dates to '+many(nd,'without one'),()=>dateScan());
  A.map(a=>[a,songsOf(a).length]).filter(x=>x[1]>=5).sort((x,y)=>y[1]-x[1]).slice(0,5).forEach(([a])=>add('miss:'+K(a),'See which songs by '+a+' you are missing',()=>discStart(a)));
  const off=new Set(((await api('/api/sg',{}))||{}).off||[]);return S.filter(x=>!off.has(x.k))}
-function preview(L,change,to){const old=L.map(d=>[d,snap(d)]);L.forEach(change);page=null;renderPage();go(to);render();
- const b=document.createElement('div');b.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:50;display:flex;gap:10px;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:var(--background)';b.innerHTML='<button class="bc" style="flex:1">Cancel</button><button class="bsv" style="flex:1">Confirm</button>';document.body.appendChild(b);
- const [no,yes]=b.children,done=()=>{b.remove();page=null;renderPage();render()};
- no.onclick=()=>{old.forEach(([d,o])=>Object.assign(d,o));done()};yes.onclick=async()=>{const ok=await persist(L);if(!ok)old.forEach(([d,o])=>Object.assign(d,o));done();if(ok)toast('Done')}}
-async function suggestPop(){let S=await suggestions();const sel=new Set();let held=false,t=null;
+async function suggestPop(){pop('<div style="font-size:18px;font-weight:500">Suggestions</div><div style="color:var(--muted);margin-top:12px">Looking through your songs…</div>');await new Promise(k=>setTimeout(k,60));let S=await suggestions();if(md.style.display=='none')return;const sel=new Set();let held=false,t=null;
  const draw=()=>pop('<div style="font-size:18px;font-weight:500">Suggestions</div><div style="font-size:12px;color:var(--muted);margin:4px 0 10px">Tap to preview. Hold to select.</div><div style="max-height:55vh;overflow-y:auto">'+(S.map((x,k)=>'<button class="bt" data-sg="'+k+'" style="display:block;width:100%;padding:12px;margin-bottom:8px;text-align:left;user-select:none'+(sel.has(k)?';background:var(--highlight);outline:1px solid var(--accent)':'')+'">'+(sel.has(k)?'✓ ':'')+esc(x.t)+'</button>').join('')||'<div style="color:var(--muted);padding:12px 0">No suggestions right now.</div>')+'</div><div style="display:flex;gap:10px;margin-top:10px"><button class="bc" id="sgx" style="flex:1">Close</button>'+(sel.size?'<button class="bsv" id="sgr" style="flex:1">Remove ('+sel.size+')</button>':'')+'</div>',()=>{
   $('sgx').onclick=()=>{md.style.display='none'};
   if($('sgr'))$('sgr').onclick=async e=>{e.stopPropagation();await api('/api/sg',{add:[...sel].map(k=>S[k].k)});S=S.filter((x,k)=>!sel.has(k));sel.clear();draw()};
-  document.querySelectorAll('[data-sg]').forEach(b=>{const k=+b.dataset.sg,flip=()=>{sel.has(k)?sel.delete(k):sel.add(k);draw()},stop=()=>clearTimeout(t);
+  document.querySelectorAll('[data-sg]').forEach(b=>{const k=+b.dataset.sg,flip=()=>{const on=!sel.has(k);on?sel.add(k):sel.delete(k);if(sel.size==(on?1:0))return draw();b.style.background=on?'var(--highlight)':'';b.style.outline=on?'1px solid var(--accent)':'';b.textContent=(on?'✓ ':'')+S[k].t;$('sgr').textContent='Remove ('+sel.size+')'},stop=()=>clearTimeout(t);
    b.onpointerdown=()=>{held=false;t=setTimeout(()=>{held=true;flip()},450)};b.onpointerup=b.onpointercancel=b.onpointerleave=stop;b.oncontextmenu=e=>e.preventDefault();
    b.onclick=e=>{e.stopPropagation();if(held){held=false;return}if(sel.size){flip();return}md.style.display='none';S[k].run()}})});
  draw()}
@@ -3908,7 +3904,7 @@ ls.addEventListener('click',e=>{if(e.target.closest('#adv'))advSet();if(e.target
 function albumFor(d,data){if(!data||!data.albums)return'';let best='',by=1e9;data.albums.forEach(a=>{if((a.tracks||[]).some(t=>sameT(d.t,t.title))){const y=+a.year||9999;if(!best||y<by){by=y;best=a.title}}});if(!best)(data.singles||[]).forEach(x=>{if(!best&&sameT(d.t,x.title))best=x.title});return best||''}
 /* after renaming: the album and the release date of the songs that were just renamed are looked up online (only where empty; both can be switched off in the advanced settings) */
 /* albums written almost the same (capitals, accents, extra spaces) are shown as one, under the most common spelling */
-function mergeAlbs(){const k=x=>nz(x).replace(/\s+/g,' ').trim(),C=new Map();D.forEach(d=>{if(!d.al)return;const m=C.get(k(d.al))||new Map();m.set(d.al,(m.get(d.al)||0)+1);C.set(k(d.al),m)});D.forEach(d=>{if(!d.al)return;d.al=[...C.get(k(d.al))].sort((a,b)=>b[1]-a[1])[0][0];d._o.al=d.al})}
+function mergeAlbs(){PCT.clear();const k=x=>nz(x).replace(/\s+/g,' ').trim(),C=new Map();D.forEach(d=>{if(!d.al)return;const m=C.get(k(d.al))||new Map();m.set(d.al,(m.get(d.al)||0)+1);C.set(k(d.al),m)});D.forEach(d=>{if(!d.al)return;d.al=[...C.get(k(d.al))].sort((a,b)=>b[1]-a[1])[0][0];d._o.al=d.al})}
 async function dateMark(L){const M=L.filter(d=>d.p&&goodY(d.y));if(!M.length)return;await api('/api/date_mark',{paths:M.map(d=>d.p)});M.forEach(d=>d.dm=true)}
 async function autoFill(names){const wy=ST.auto_date!==0,wa=ST.auto_album!==0;if(!wy&&!wa)return;const set=new Set(names||[]);if(!set.size)return;
  await dateMark(D.filter(d=>!d.rn&&d.ma=='1'&&d.p&&set.has(stem(d.p.split('/').pop()))));
