@@ -650,6 +650,14 @@ def _load_cleaner(argv, srcdir=None):
         finally: _SSC.pop(pth, None)
     mod.song_state, mod.mark_state = _ss, _ms
     mod.run_scan = media_scan
+    _fin, _plain = mod.finish, mod.move_plain
+    def _finish(src, *a, **k):
+        try: return _fin(src, *a, **k)
+        finally: PROG.append(src)
+    def _move(src, *a, **k):
+        try: return _plain(src, *a, **k)
+        finally: PROG.append(src)
+    mod.finish, mod.move_plain = _finish, _move
     _orig_decide = mod.decide
     def _decide(stem, known, idx, mode="auto", path=None):
         r = _orig_decide(stem, known, idx, mode, path)
@@ -994,6 +1002,7 @@ def failed_list(srcdir, out):
         if m: fl[m.group(2)] = m.group(3); last = None; continue
         m = re.match(r"^OK\s+(.+?)\s{2}->\s", ln)
         if m: last = m.group(1); continue
+        if last and re.match(r"^\s*skipped: a song with that name", ln): fl[last] = "another file already has this name"; continue
         m = re.match(r"^\s*FAILED:\s*(.*)$", ln)
         if m and last: fl[last] = "could not save it: " + m.group(1)[:120]
     res = []
@@ -1083,6 +1092,10 @@ def _apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
         for base in sources():
             for fn in audio_in(base):
                 if fn not in onl and not song_state(os.path.join(base, fn)): skips.add(fn)
+    typed = {e.get("src"): e for e in edits if e.get("src")}
+    listed = {mv.get("src") for mv in moves}   # a song whose title you typed yourself is renamed only to what you typed
+    skips = set(skips) | {os.path.basename(p) for p, e in typed.items() if p in listed and (e.get("tags") or {}).get("title")}
+    miss = {}   # path -> why it could not be renamed
     if skips:  # songs you skipped stay exactly as they are, with no tag, and are offered again next time
         os.makedirs(tmpd, exist_ok=True)
         for base in sources():
@@ -1100,14 +1113,16 @@ def _apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
         if not p or not os.path.exists(p): continue
         try:
             np_ = os.path.join(os.path.dirname(p), rc["new"])
-            if np_ == p or move_name(p, np_): np_ = p
+            why_ = move_name(p, np_) if np_ != p else ""
+            if why_: miss[p] = why_; np_ = p
             tags = {"title": rc.get("title", ""), "artist": rc.get("artist", "")}; tags.update(rc.get("tags") or {})
-            write_tags(np_, tags); mark(np_); updated += 1; rcmv.append((p, np_))
-        except Exception: pass
+            write_tags(np_, tags); mark(np_)
+            if not why_: updated += 1; rcmv.append((p, np_))
+        except Exception: log_exc("rename from the list")
+        finally: PROG.append(p)
     if "error" in res:
         if updated or held: res = {"ok": 0, "failed": 0}
         else: return res
-    typed = {e.get("src"): e for e in edits if e.get("src")}
     for mv in moves:   # the file takes the name you typed, or else the one the list showed; online finds are renamed here
         src, new = mv.get("src"), mv.get("new")
         if not src or not new: continue
@@ -1121,15 +1136,25 @@ def _apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
             np_ = os.path.join(os.path.dirname(src), new)
             if np_ != old_:
                 why_ = move_name(old_, np_)
-                if why_: log("not renamed, %s: %s -> %s" % (why_, old_, new)); continue
+                if why_: log("not renamed, %s: %s -> %s" % (why_, old_, new)); miss[src] = why_; continue
             mv["new"] = new
             if e: e["new"] = new
             if old_ == src:
+                counted = song_state(np_) == "1"     # the name did not change and the normal step already counted it
                 stem_ = os.path.splitext(new)[0]; tg = {"title": stem_}
                 if " - " in stem_: tg["artist"] = stem_.rsplit(" - ", 1)[1].split(", ")[0]
-                write_tags(np_, tg); res["ok"] = (res.get("ok", 0) or 0) + 1
+                write_tags(np_, tg); res["ok"] = (res.get("ok", 0) or 0) + (0 if counted else 1)
             mark(np_)
         except Exception: log_exc("rename from the list")
+        finally: PROG.append(src)
+    # every song that was not renamed; the ones waiting for a yes/no answer have their own popup
+    why = {x["path"]: x["why"] for x in res.get("fl", [])}
+    why.update(miss)
+    for p in [mv.get("src") for mv in moves]:
+        if p: why.setdefault(p, "it could not be renamed")
+    fl = [{"path": p, "name": os.path.basename(p), "why": w} for p, w in why.items()
+          if os.path.exists(p) and (p in miss or song_state(p) not in ("1", "now"))]
+    res["fl"], res["failed"] = fl, len(fl)
     for e in edits:
         p = os.path.join(os.path.dirname(e["src"]) if e.get("src") else CFG["dest"], e["new"])
         if not os.path.exists(p): continue
@@ -1182,6 +1207,7 @@ def state_songs(state):
 TRASH_DAYS = 15
 DUPN = [0]
 APPLY = {"running": False, "res": None, "seen": True}
+PROG = []     # songs the running rename has finished with (renamed or not), for the progress bar
 def trash_dir(): return APP_DIR + "/Trash"
 def trash_load():
     try: return json.load(open(trash_dir() + "/trash.json", encoding="utf-8"))
@@ -1588,8 +1614,10 @@ def review_answer(f, ans, d="now", text="", path=""):
     return {"ok": 1}
 
 def review_skip(paths):
+    """A skipped song gets no tag at all: it is in no list and the next rename looks at it again."""
     for p in paths:
-        if os.path.exists(p): mark(p, "review")
+        if os.path.exists(p): mark(p, "")
+    _cl.clear()
     return {"ok": 1}
 
 def review_retry(paths):
@@ -2722,6 +2750,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authed(): return self.send({"error": "forbidden"}, 403)
         n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/api/rename_progress": return self.send({"done": list(PROG)})   # not behind the main lock: read while renaming
         if self.path == "/api/log":
             log("Screen error: " + str(body.get("msg", ""))[:4000]); return self.send({"ok": 1})
         if self.path in ("/api/update_check", "/api/update_download", "/api/update_status"):   # app updates from GitHub: separate from the main lock
@@ -2772,7 +2801,7 @@ class H(BaseHTTPRequestHandler):
                 elif self.path == "/api/review_done": self.send(review_done())
                 elif self.path == "/api/undo_apply": self.send(undo_apply())
                 elif self.path == "/api/rename_apply":
-                    job_begin("Renaming your songs"); res = {}; APPLY.update(running=True, res=None, seen=False); TL.nonet = True
+                    job_begin("Renaming your songs"); res = {}; APPLY.update(running=True, res=None, seen=False); TL.nonet = True; del PROG[:]
                     try: res = apply_edits(body.get("edits", []), set(body.get("skips", [])), body.get("rechecks", []), body.get("moves", []), body.get("only"))
                     finally:
                         TL.nonet = False
@@ -2877,6 +2906,7 @@ html .r[data-i] .t,html .tk .t,html .pn .v{font-family:var(--font-song)!importan
 .bt{flex:1;background:var(--tile);border-radius:10px;padding:10px 0;font-size:14px}
 #tts{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom));min-height:56px;display:flex;flex-direction:column-reverse;justify-content:center;gap:8px;z-index:12;pointer-events:none;align-items:center}
 .tt2{background:var(--tile);padding:10px 18px;border-radius:12px;font-size:14px;white-space:nowrap;max-width:calc(100vw - 150px);overflow:hidden;text-overflow:ellipsis}
+.md.prog{align-items:flex-end;background:rgba(5,8,14,.15);padding-bottom:28px}.r.sweep{transform:translateX(70%);opacity:0;transition:transform .3s ease-in,opacity .3s ease-in}
 .md{position:fixed;inset:0;background:rgba(5,8,14,.65);z-index:9;display:none;align-items:center;justify-content:center}
 .cd{position:relative;width:88%;max-width:420px;max-height:86dvh;overflow-y:auto;background:var(--panel);border-radius:16px;padding:16px}
 .sk{position:absolute;right:16px;bottom:64px;background:var(--tile);border-radius:12px;padding:6px;display:none;z-index:2}
@@ -3030,7 +3060,7 @@ const img=p=>{if(!p)return'';if(p.startsWith('data:'))return'<img src="'+p+'">';
 const tl=(on,p)=>'<div class="art'+(on?' on':'')+'">'+ic('music',22)+img(p)+(on?'<span class="tk2">'+ic('check',26)+'</span>':'')+'</div>';
 const okb=t=>'<button class="bsv" style="width:100%;margin-top:14px;flex:none" onclick="$(\'md\').style.display=\'none\'">'+(t||'OK')+'</button>';
 let srchOn=false,srchTok=0;
-function pop(h,b){srchOn=false;cd.innerHTML=h;const fq=Date.now()<qoUntil;cd.classList.toggle('f-quick',fq);cd.classList.toggle('f-settings',tab==3&&!page&&!fq);md.style.display='flex';if(b)b()}
+function pop(h,b){srchOn=false;md.classList.remove('prog');cd.innerHTML=h;const fq=Date.now()<qoUntil;cd.classList.toggle('f-quick',fq);cd.classList.toggle('f-settings',tab==3&&!page&&!fq);md.style.display='flex';if(b)b()}
 function toasts(l){return new Promise(res=>{const b=$('tts');l.forEach((t,i)=>setTimeout(()=>{const e=document.createElement('div');e.className='tt2';e.textContent=t;b.appendChild(e);setTimeout(()=>e.remove(),1800)},i*350));setTimeout(res,350*l.length+1900)})}
 const toast=t=>toasts([t]);
 const rowH=i=>{const on=(msOn&&msel.has(i))||ps.has(i);return'<div class="r'+((open()&&i===cur)||on?' sel':'')+(page&&page.chk&&D[i].dr?' dv':'')+'" data-i="'+i+'">'+tl(on,D[i].p||D[i].ap)+'<div style="min-width:0"><div class="t f-song">'+esc(get(i,'t'))+'</div><div class="s f-artist">'+esc(D[i].rc?'Was: '+D[i].old:D[i].a)+'</div></div></div>'};
@@ -3120,9 +3150,9 @@ pg.innerHTML=h;if(k=='al'&&!page.open)updCheck();pg.style.display='flex';if(k=='
 function rp(){const p=pg.querySelector('.pl'),s=p?p.scrollTop:0;renderPage();const n=pg.querySelector('.pl');if(n)n.scrollTop=s}
 function go(p){if(p.q===undefined)p.q='';if(p.m===undefined)p.m=0;p.prev=page;page=p;mn.style.display='none';renderPage()}
 function sync(){bar.style.display=Object.keys(pend).length?'flex':'none';mn.style.display='none'}
-function stash(){if(cur>=0&&D[cur]&&D[cur].rn){if(Object.keys(pend).length)D[cur].dr={...pend};else delete D[cur].dr}}
+function stash(){if(cur>=0&&D[cur]&&(D[cur].rn||page&&page.k=='rn')){if(Object.keys(pend).length)D[cur].dr={...pend};else delete D[cur].dr}}
 function discard(real){if(real){if(cur>=0&&D[cur])delete D[cur].dr}else if(open())stash();pend={};sync()}
-function chkSync(){if(page&&page.chk&&!D.some(d=>d.rn&&d.dr))page.chk=0;$('rs').textContent=page&&page.chk?'Save all changes':(page&&page.retry?'Try again':'Save')}
+function chkSync(){if(page&&page.chk&&!D.some(d=>d.dr))page.chk=0;$('rs').textContent=page&&page.chk?'Save all changes':(page&&page.retry?'Try again':'Save')}
 function closeP(){dupC=null;discard();pn.style.display='none';render();if(page)rp()}
 function pick(i){if(open()&&i===cur){closeP();return}if(open())discard();openP(i)}
 async function persist(list){const ch=(list||D).filter(d=>d.p&&d._o&&['t','a','al','g','y','tr'].some(k=>d[k]!==d._o[k]));if(!ch.length)return true;const r=await api('/api/tags_bulk',{items:ch.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return false}ch.forEach(d=>{if(r.moved&&r.moved[d.p])d.p=r.moved[d.p]});undoPush(ch);PCT.clear();ch.forEach(d=>d._o=snap(d));return true}
@@ -3197,7 +3227,7 @@ if(page.target===undefined){go({k:'pa'});return}
 if(mo=='to'){const L=apply(page,page.target);await persist(L);const n=page.prev.n;page=page.prev;renderPage();render();toast(msg(L.length,n))}else finish(page,page.target)};
 function fld(i,k,f){const d=D[i],v=f=='p'?(d.rn?ST.dest+'/'+d.new:d.p):f=='sz'?d.sz:f=='aa'?(get(i,'al')?get(i,'a'):''):get(i,f);return'<div class="k">'+k+'</div><div class="v" data-f="'+f+'"'+(RO[f]?' style="color:'+(f=='p'?'inherit':'var(--muted)')+'"':' data-e="1"')+'>'+esc(v)+'</div>'}
 function prevSec(d){return'<div style="height:22px"></div><div style="border-top:.5px solid var(--separator)"></div><div class="k">Previous title</div><div class="v" id="prv" style="cursor:pointer;margin-top:4px">'+esc(d.old)+'</div><button class="bsv" id="prs" style="display:none;width:100%;margin-top:14px;flex:none">Save</button>'}
-function openP(i){cur=i;const d=D[i];if(d.rn&&d.dr&&!Object.keys(pend).length)pend={...d.dr};pn.innerHTML='<div style="position:sticky;top:0;height:0;z-index:7"><div id="cx" role="button" aria-label="Close" style="position:absolute;right:-4px;top:10px;color:#fff;padding:6px;cursor:pointer;filter:drop-shadow(0 0 3px rgba(0,0,0,.6))">'+ic('x',24)+'</div></div><div id="pimg" class="pa">'+ic('music',48)+img(d.p||d.ap)+'</div><div class="v tl" data-f="t" data-e="1">'+esc(get(i,'t'))+'</div>'+F.map(x=>fld(i,x[0],x[1])).join('')+'<div style="height:26px"></div><div style="border-top:.5px solid var(--separator)"></div>'+(d.rn?'':'<div class="k">Renamed</div><div class="v" id="rnT" style="cursor:pointer">'+(d.ma=='1'?'Yes':'No')+'</div>')+(d.dm?'<div class="k">Date updated</div><div class="v">Yes</div>':'')+fld(i,'Format','f')+fld(i,'Size','sz')+fld(i,'Location','p')+(d.rn?prevSec(d):'')+'<div style="height:110px"></div>';pn.style.display='block';sync();render();if(page)rp();$('cx').onclick=closeP;if(dupX())dupPanel(i);if($('rnT'))$('rnT').onclick=async()=>{const x=D[i],on=x.ma=='1';await api('/api/mark',{path:x.p,state:on?'':'1'});x.ma=on?'':'1';$('rnT').textContent=on?'No':'Yes';render();toast(on?'Renamed tag removed':'Marked as renamed')}}
+function openP(i){cur=i;const d=D[i];if(d.dr&&(d.rn||page&&page.k=='rn')&&!Object.keys(pend).length)pend={...d.dr};pn.innerHTML='<div style="position:sticky;top:0;height:0;z-index:7"><div id="cx" role="button" aria-label="Close" style="position:absolute;right:-4px;top:10px;color:#fff;padding:6px;cursor:pointer;filter:drop-shadow(0 0 3px rgba(0,0,0,.6))">'+ic('x',24)+'</div></div><div id="pimg" class="pa">'+ic('music',48)+img(d.p||d.ap)+'</div><div class="v tl" data-f="t" data-e="1">'+esc(get(i,'t'))+'</div>'+F.map(x=>fld(i,x[0],x[1])).join('')+'<div style="height:26px"></div><div style="border-top:.5px solid var(--separator)"></div>'+(d.rn?'':'<div class="k">Renamed</div><div class="v"'+(page&&page.k=='rn'?' style="color:var(--muted)">':' id="rnT" style="cursor:pointer">')+(d.ma=='1'?'Yes':'No')+'</div>')+(d.dm?'<div class="k">Date updated</div><div class="v">Yes</div>':'')+fld(i,'Format','f')+fld(i,'Size','sz')+fld(i,'Location','p')+(d.rn?prevSec(d):'')+'<div style="height:110px"></div>';pn.style.display='block';sync();render();if(page)rp();$('cx').onclick=closeP;if(!(dupX()&&dupX().role=='sec'))pn.querySelectorAll('.v[data-e]').forEach(v=>v.contentEditable='true');if(dupX())dupPanel(i);if($('rnT'))$('rnT').onclick=async()=>{const x=D[i],on=x.ma=='1';await api('/api/mark',{path:x.p,state:on?'':'1'});x.ma=on?'':'1';$('rnT').textContent=on?'No':'Yes';render();toast(on?'Renamed tag removed':'Marked as renamed')}}
 let lng=0,lt=null,lp0=[0,0];
 ls.addEventListener('pointerdown',e=>{const rn=e.target.closest('.r[data-n]');if(rn&&(tab==1||tab==2)&&!nsOn){lp0=[e.clientX,e.clientY];lt=setTimeout(()=>{lt=null;lng=1;nsEnter(decodeURIComponent(rn.dataset.n))},350);return}const r=e.target.closest('.r[data-i]');if(!r||tab!=0)return;lp0=[e.clientX,e.clientY];lt=setTimeout(()=>{lt=null;lng=1;enterMs(+r.dataset.i)},350)});
 ls.addEventListener('pointermove',e=>{if(lt&&Math.hypot(e.clientX-lp0[0],e.clientY-lp0[1])>8){clearTimeout(lt);lt=null}});
@@ -3212,7 +3242,13 @@ pn.onclick=e=>{if(dupX()&&dupX().role=='sec'){const v=e.target.closest('.v');if(
 if(e.target.closest('#prv')){const p=$('prv'),on=p.classList.toggle('hl');$('prs').style.display=on?'block':'none';return}
 if(e.target.closest('#prs')){const i=cur;D[i].t=D[i].old;D[i].a='';D[i].rv=1;cur=-1;openP(i);toast('This song will keep its original name');return}
 const v=e.target.closest('.v[data-e]');if(!v||v.isContentEditable)return;v.contentEditable='true';v.focus();const r=document.createRange();r.selectNodeContents(v);r.collapse(false);const s=getSelection();s.removeAllRanges();s.addRange(r)};
-pn.addEventListener('focusout',e=>{if(e.target.dataset&&e.target.dataset.e)e.target.contentEditable='false'});
+/* paste as plain text, on one line */
+pn.addEventListener('paste',e=>{const v=document.activeElement;if(!v||!v.isContentEditable||!pn.contains(v))return;const t=e.clipboardData&&e.clipboardData.getData('text/plain');if(!t)return;e.preventDefault();document.execCommand('insertText',false,t.replace(/\s*[\r\n]+\s*/g,' '))});
+/* cutting the name of another artist out of the title makes them the main artist: they swap places with the first one (the name is still copied) */
+pn.addEventListener('cut',e=>{const v=document.activeElement,S=getSelection();if(!v||!v.dataset||v.dataset.f!='t'||!S.rangeCount||S.isCollapsed||!e.clipboardData)return;const R=S.getRangeAt(0);if(!v.contains(R.startContainer)||!v.contains(R.endContainer))return;
+ const before=document.createRange();before.selectNodeContents(v);before.setEnd(R.startContainer,R.startOffset);const t=v.textContent,i=t.lastIndexOf(' - ');if(i<1||before.toString().length<i+2)return;
+ const L=t.slice(i+3).split(',').map(x=>x.trim()).filter(Boolean),name=R.toString().replace(/^[\s,]+|[\s,]+$/g,''),j=L.findIndex(x=>x.toLowerCase()==name.toLowerCase());if(j<1)return;
+ e.preventDefault();e.clipboardData.setData('text/plain',L[j]);const main=L[j];L[j]=L[0];L[0]=main;const nt=t.slice(0,i)+' - '+L.join(', ');v.textContent=nt;setF('t',nt);setF('a',main);S.selectAllChildren(v);S.collapseToEnd();sync();toast(main+' is now the main artist')});
 function setF(f,v){if(v===D[cur][f])delete pend[f];else pend[f]=v;const el=pn.querySelector('[data-f="'+f+'"]');if(el&&el!==document.activeElement)el.textContent=v;const aa=pn.querySelector('[data-f="aa"]');if(aa)aa.textContent=get(cur,'al')?get(cur,'a'):''}
 let artBase=null;
 pn.addEventListener('focusin',e=>{if(e.target.dataset&&e.target.dataset.f=='a'){const d=D[cur],t=get(cur,'t'),i=t.lastIndexOf(' - ');artBase={cur,head:i>0?t.slice(0,i):t,list:i>0?t.slice(i+3).split(', ').map(x=>x.trim()).filter(Boolean):[]}}});
@@ -3253,12 +3289,12 @@ if(e.target.dataset&&e.target.dataset.f=='a'){setTimeout(hideSug,150);artBase=nu
 document.addEventListener('click',e=>{if(!open())return;const t=e.target;if(pn.contains(t)||bar.contains(t)||md.contains(t)||$('fp').contains(t)||(t.closest&&t.closest('.tt2,.r[data-i],.tk[data-i],#snk')))return;e.stopPropagation();e.preventDefault();closeP()},true);
 pn.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();e.target.blur()}};
 $('bsv').onclick=async()=>{const d=D[cur],oldAl=d.al,oldA=d.a,oldT=d.t,L=[d];if(typeof pend.t=='string'&&/\s+-\s*$/.test(pend.t))pend.t=pend.t.replace(/\s+-\s*$/,'');fixArt();const chg={...pend};delete d.dr;Object.assign(d,pend);let lkO=null,lkN=null,lkCh=[];if(chg.a!==undefined||chg.t!==undefined){for(const [o,n] of namePairs(oldT,oldA,d.t,d.a)){const c=relink(o,n,d);if(!lkO){lkO=o;lkN=n}else{LNK[nz(o)]=n;lnkSave()}lkCh=lkCh.concat(c)}}if(d.rn){d.ed={...(d.ed||{}),...pend}}else{if(page&&page.k=='rn'&&page.rt==1){d.tv=1;pend={};sync();const j=cur;cur=-1;openP(j);rp();toast('Kept here. Applied when you press Save');return}if(pend.al!==undefined){if(oldAl)D.forEach(x=>{if(!x.rn&&x!==d&&x.al===oldAl){x.al=pend.al;L.push(x)}});else if(pend.al&&pend.a===undefined){const mate=D.find(x=>!x.rn&&x!==d&&x.al===pend.al&&x.a);if(mate&&mate.a!==d.a)setArtist(d,mate.a)}}if(!await persist(L))return;if(page&&page.k=='rn'&&page.rt==1&&Object.keys(chg).length){await toRenamed(d,chg);return}}pend={};sync();plSyncRows();const i=cur;cur=-1;openP(i);chkSync();if(page&&page.k=='rn')rp();if(lkO)linkDone(lkO,lkN,lkCh);else toast('Saved')};
-async function toRenamed(d,chg){const base=d.p.split('/').pop(),ex0=(base.match(/\.[^.]+$/)||[''])[0],nm=String(d.t||'').replace(/[\\\/:*?"<>|]/g,'').trim(),nw=(nm||stem(base))+ex0;
+async function toRenamed(d,chg,quiet){const base=d.p.split('/').pop(),ex0=(base.match(/\.[^.]+$/)||[''])[0],nm=String(d.t||'').replace(/[\\\/:*?"<>|]/g,'').trim(),nw=(nm||stem(base))+ex0;
  const r=await api('/api/mark',{path:d.p,state:'1'});if(r&&r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}
  d.ma='1';page.rev=(page.rev||[]).filter(x=>x.path!==d.p);
  const it={t:d.t,a:d.a,al:d.al,g:d.g,y:d.y,tr:d.tr,len:d.len,f:d.f,sz:d.sz,p:'',ap:d.p,old:stem(base),of:base,new:nw,rc:1,rn:1,ed:{...chg}},ex=D.findIndex(x=>x.rn&&x.ap===d.p);
  if(ex>=0)D[ex]=Object.assign(D[ex],it);else D.push(it);
- pend={};sync();cur=-1;pn.style.display='none';chkSync();render();rp();toast('Saved. Moved to Renamed songs')}
+ if(quiet)return;pend={};sync();cur=-1;pn.style.display='none';chkSync();render();rp();toast('Saved. Moved to Renamed songs')}
 $('bc').onclick=()=>{discard(true);const i=cur;cur=-1;openP(i)};
 function goTab(t,hist){discard();if(msOn)exitMs();if(hist&&t!==tab){tabHist=tabHist.filter(x=>x!==t&&x!==tab);tabHist.push(tab)}setTab(t);pn.style.display='none';mn.style.display='none';page=null;renderPage();render()}
 $('tb').onclick=e=>{const s=e.target.closest('span');if(!s)return;pagerGo(+s.dataset.t)};
@@ -3503,18 +3539,28 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 $('pkc').onclick=()=>{ps.clear();renderPage()};
 const skLoad=()=>{try{return new Set(JSON.parse(localStorage.getItem('retag_skipped')||'[]'))}catch(e){return new Set()}};
 const skSave=x=>{try{localStorage.setItem('retag_skipped',JSON.stringify([...x]))}catch(e){}};
-function skipIdx(ix){const c=skLoad();ix=[...new Set(ix)].sort((a,b)=>b-a);ix.forEach(i=>{SK.push(D[i].of);if(D[i].ap)c.add(D[i].ap);D.splice(i,1)});skSave(c);ps.clear();cur=-1;renderPage();render();return ix.length}
+function skipIdx(ix){const c=skLoad(),un=[];ix=[...new Set(ix)].sort((a,b)=>b-a);ix.forEach(i=>{const d=D[i];if(d.rn){SK.push(d.of);if(d.ap)c.add(d.ap);D.splice(i,1)}else{SK.push(d.p.split('/').pop());c.add(d.p);un.push(d.p);d.ma='';delete d.dr;if(d.tv){Object.assign(d,d._o);d.tv=0}page.rev=(page.rev||[]).filter(x=>x.path!==d.p)}});if(un.length)api('/api/review_skip',{paths:un});skSave(c);ps.clear();cur=-1;renderPage();render();return ix.length}
 $('pks').onclick=()=>{const n=skipIdx([...ps]);toast(n+(n==1?' song':' songs')+' left unchanged')}
 /* "Skip all below": every song under the chosen one (in the order on screen) is left alone; they are remembered and come up again next time */
 $('pka').onclick=()=>{if(ps.size!=1)return;const me=[...ps][0],order=[...document.querySelectorAll('#pkl .r[data-i]')].map(e=>+e.dataset.i),at=order.indexOf(me);if(at<0)return;const below=order.slice(at+1);if(!below.length){toast('There is no song below this one');return}const n=skipIdx(below);toast(n+(n==1?' song':' songs')+' skipped. They will come up next time')};
 function dropRn(){D=D.filter(d=>!d.rn)}
-function keepDrafts(){D.forEach(d=>{if(d.rn&&d.dr){d.ed={...(d.ed||{}),...d.dr};Object.assign(d,d.dr);delete d.dr}})}
-$('rs').onclick=async()=>{webStop();discard();pn.style.display='none';cur=-1;const drs=D.filter(d=>d.rn&&d.dr);
+function keepDrafts(){D.forEach(d=>{if(!d.dr)return;if(d.rn)d.ed={...(d.ed||{}),...d.dr};else d.tv=1;Object.assign(d,d.dr);delete d.dr})}
+$('rs').onclick=async()=>{webStop();discard();pn.style.display='none';cur=-1;const drs=D.filter(d=>d.dr);
 if(drs.length&&!(page&&page.chk)){const n=drs.length;pop('<div style="text-align:center"><div style="font-size:18px;font-weight:500">Some changes are not saved</div><div style="font-size:14px;color:var(--muted);margin:12px 0 4px;line-height:1.45">'+n+(n==1?' song that you changed is':' songs that you changed are')+' not saved.</div><div style="font-size:14px;color:var(--muted);margin:0 0 16px;line-height:1.45">How would you like to proceed?</div><button class="bsv" id="dk1" style="width:100%;margin-bottom:10px;flex:none">Keep changes</button><button class="bc" id="dk2" style="width:100%;margin-bottom:10px;flex:none">Review changes</button><button class="bc" id="dk3" style="width:100%;flex:none">Revert to original</button></div>',()=>{$('dk1').onclick=()=>{md.style.display='none';keepDrafts();$('rs').click()};$('dk2').onclick=()=>{md.style.display='none';page.chk=1;rp();toast('Make sure you like these changes. Open each highlighted song and press Save or Cancel')};$('dk3').onclick=()=>{md.style.display='none';D.forEach(d=>{delete d.dr});$('rs').click()}});return}
 if(drs.length)keepDrafts();
 const R=D.filter(d=>d.rn),skips=[...SK,...R.filter(d=>d.rv&&!d.rc).map(d=>d.of)],K={t:'title',a:'artist',al:'album',g:'genre',y:'year',tr:'track'},tg=d=>{const t={};Object.keys(d.ed||{}).forEach(k=>t[K[k]]=d.ed[k]);return t},edits=R.filter(d=>d.ed&&!d.rv&&!d.rc).map(d=>({new:d.new,src:d.ap,tags:tg(d)})),rechecks=R.filter(d=>d.rc&&!d.rv).map(d=>({path:d.ap,new:d.new,title:d.t,artist:d.a,tags:tg(d)}));
-pop('<div style="font-size:18px;font-weight:500">Renaming songs</div><div style="color:var(--muted);margin-top:12px;font-size:14px">Moving files…</div>');
-const moves=R.filter(d=>!d.rc&&!d.rv&&d.ap).map(d=>({src:d.ap,new:d.new})),only=page&&page.scope?[...R.filter(d=>!d.rc&&d.of).map(d=>d.of),...(page.rev||[]).map(x=>String(x.path||'').split('/').pop())]:undefined,names=R.filter(d=>!d.rc&&!d.rv&&d.new).map(d=>stem(d.new));try{localStorage.setItem('retag_apply_names',JSON.stringify(names))}catch(e){}APPLYING=true;let r=await api('/api/rename_apply',{edits,skips,rechecks,moves,only});if(r&&r.error&&/could not reach/.test(r.error))r=await applyWait();APPLYING=false;await applyDone(r,R,names)};
+const moves=R.filter(d=>!d.rc&&!d.rv&&d.ap&&!(d.nm&&!(d.ed&&d.ed.t))).map(d=>({src:d.ap,new:d.new})),only=page&&page.scope?[...R.filter(d=>!d.rc&&d.of).map(d=>d.of),...(page.rev||[]).map(x=>String(x.path||'').split('/').pop())]:undefined,names=R.filter(d=>!d.rc&&!d.rv&&d.new).map(d=>stem(d.new));try{localStorage.setItem('retag_apply_names',JSON.stringify(names))}catch(e){}await runApply({edits,skips,rechecks,moves,only},R,names)};
+/* the rename, with a percentage bar; in the list behind it each finished song is swept away */
+async function runApply(P,R,names){APPLYING=true;if(page&&page.k=='rn'){page.rt=0;renderPage()}
+ const want=new Set([...P.moves.map(x=>x.src),...P.rechecks.map(x=>x.path)]),seen=new Set(),queue=[];let shown=0,busy=false;
+ pop('<div style="display:flex;justify-content:space-between;gap:10px;font-size:18px;font-weight:500"><span id="pgt">Renaming songs</span><span id="pgp">0%</span></div><div style="height:8px;border-radius:4px;background:var(--border);overflow:hidden;margin-top:14px"><i id="pgb" style="display:block;height:100%;width:0;background:var(--accent);transition:width .2s linear"></i></div><div id="pgc" style="color:var(--muted);font-size:13px;margin-top:10px">'+(want.size?'0 of '+want.size:'Working…')+'</div>');md.classList.add('prog');
+ const bar=pc=>{if($('pgp')){$('pgp').textContent=pc+'%';$('pgb').style.width=pc+'%'}};
+ const add=l=>l.forEach(p=>{if(want.has(p)&&!seen.has(p)){seen.add(p);queue.push(p)}});
+ const sweep=()=>{if(!queue.length)return;const now=new Set(queue.splice(0,Math.ceil(queue.length/12)));shown+=now.size;document.querySelectorAll('#pkl .r[data-i]').forEach(el=>{const d=D[+el.dataset.i];if(d&&now.has(d.ap)){el.classList.add('sweep');setTimeout(()=>el.remove(),320)}});bar(Math.min(99,Math.round(100*shown/want.size)));if($('pgc'))$('pgc').textContent=shown+' of '+want.size};
+ const tick=setInterval(sweep,60),poll=setInterval(async()=>{if(busy)return;busy=true;const x=await api('/api/rename_progress',{});if(x&&x.done)add(x.done);busy=false},300);
+ let r=await api('/api/rename_apply',P);if(r&&r.error&&/could not reach/.test(r.error))r=await applyWait();clearInterval(poll);
+ if(r&&!r.error){const bad=new Set((r.fl||[]).map(x=>x.path));add([...want].filter(p=>!bad.has(p)));while(queue.length)await new Promise(k=>setTimeout(k,80));bar(100);if($('pgt')){$('pgt').textContent=bad.size?'Renaming finished':'100% renamed';if(!bad.size)$('pgp').textContent=''}if($('pgc'))$('pgc').textContent=shown+' of '+want.size;await new Promise(k=>setTimeout(k,900))}
+ clearInterval(tick);md.classList.remove('prog');APPLYING=false;await applyDone(r,R,names)}
 /* the result is also kept by the app's server: if the phone was in the background and the answer did not arrive, it is fetched when you come back, so the list of failed songs is never skipped */
 let APPLYING=false;
 async function applyWait(){for(let n=0;n<240;n++){const x=await api('/api/rename_last');if(x&&!x.error){if(x.res)return x.res;if(!x.running)break}await new Promise(k=>setTimeout(k,2500))}return{error:'The renaming result could not be read. Your songs are renamed as far as it got: pull down to refresh the list.'}}
@@ -3522,15 +3568,15 @@ async function applyRecover(){if(APPLYING||page)return;const x=await api('/api/r
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')setTimeout(applyRecover,400)});
 async function applyDone(r,R,names){api('/api/rename_last_clear',{});try{localStorage.removeItem('retag_apply_names')}catch(e){}if(r&&r.undo){UNDO.push({k:'s'});while(UNDO.length>5)UNDO.shift();undoSave()}dropRn();page=null;renderPage();ps.clear();md.style.display='none';
 if(!r||r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc((r&&r.error)||'Something went wrong')+'</div>'+okb());await load();return}
-setTab(0);m=0;vf=0;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),msgs=[];if(r.ok||!r.updated)msgs.push(sg(r.ok)+' successfully renamed');warmDisc(R.map(d=>d.a));if(r.updated)msgs.push(sg(r.updated)+' updated');if(r.dups)msgs.push(r.dups+(r.dups==1?' duplicate':' duplicates')+' moved to the Trash');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}autoFill(names);if(r.fl&&r.fl.length){retryList(r.fl)}else{await toasts(msgs);await review()}}
+setTab(0);m=0;vf=0;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),done=(r.ok||0)+(r.updated||0),msgs=[];msgs.push(sg(done)+(done==1?' was':' were')+' renamed successfully');warmDisc(R.map(d=>d.a));if(r.dups)msgs.push(r.dups+(r.dups==1?' duplicate':' duplicates')+' moved to the Trash');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}autoFill(names);if(r.fl&&r.fl.length){retryList(r.fl,R,done)}else{await toasts(msgs);await review()}}
 $('rc').onclick=()=>pop('<div style="text-align:center"><div style="font-size:18px;font-weight:500">Cancel renaming?</div><div style="font-size:14px;color:var(--muted);margin:12px 0 16px;line-height:1.5">Nothing will be renamed and the changes you made in this list will be lost.</div><button class="bsv" id="cr1" style="width:100%;margin-bottom:10px;flex:none">Keep going</button><button class="bc" id="cr2" style="width:100%;flex:none">Cancel renaming</button></div>',()=>{$('cr1').onclick=()=>{md.style.display='none'};$('cr2').onclick=()=>{md.style.display='none';rnCancel()}});
 const rsBase=$('rs').onclick;
-$('rs').onclick=async()=>{if(!page||page.k!='rn'||page.chk)return rsBase();const g=revRows(),T=[...g.fail,...g.tg].map(i=>D[i]),ch=T.filter(d=>d.tv);
- const both=async()=>{md.style.display='none';pn.style.display='none';cur=-1;if(!await persist(T))return;for(const d of T){d.tv=0;await toRenamed(d,{})}await rsBase()};
+$('rs').onclick=async()=>{if(!page||page.k!='rn')return rsBase();if(page.chk){keepDrafts();page.chk=0;chkSync()}else if(D.some(d=>d.dr)){discard();if(D.some(d=>d.dr))return rsBase()}const g=revRows(),T=[...g.fail,...g.tg].map(i=>D[i]),ch=T.filter(d=>d.tv);
+ const both=async()=>{md.style.display='none';pn.style.display='none';cur=-1;if(!await persist(T))return;for(const d of T){d.tv=0;await toRenamed(d,{},true)}await rsBase()};
  if(T.length&&page.rt==1)return both();
  if(!ch.length)return rsBase();
  pop('<div style="font-size:18px;font-weight:500">Apply both lists?</div><div style="font-size:14px;color:var(--muted);margin:10px 0 16px;line-height:1.45">You changed songs in To review. Both also marks every song there as renamed.</div><button class="bsv" id="ab1" style="width:100%;margin-bottom:10px;flex:none">Yes, both</button><button class="bc" id="ab2" style="width:100%;margin-bottom:10px;flex:none">Just the renamed</button><button class="bc" id="ab3" style="width:100%;flex:none">Cancel</button>',()=>{$('ab1').onclick=both;$('ab2').onclick=async()=>{md.style.display='none';ch.forEach(d=>{Object.assign(d,d._o);d.tv=0});await rsBase()};$('ab3').onclick=()=>{md.style.display='none'}})};
-function rnCancel(){if(D.some(d=>d.tv))setTimeout(load,300);if(page&&page.retry)api('/api/mark_review',{paths:page.retry});webStop();discard();pn.style.display='none';cur=-1;ps.clear();dropRn();page=null;renderPage();render();toast('Rename canceled')}
+function rnCancel(){if(D.some(d=>d.tv))setTimeout(load,300);D.forEach(d=>{delete d.dr});if(page&&page.retry)api('/api/mark_review',{paths:page.retry});webStop();discard();pn.style.display='none';cur=-1;ps.clear();dropRn();page=null;renderPage();render();toast('Rename canceled')}
 /* after renaming: the songs that could not be renamed come back as a list like the quick rename list (Cancel / Try again); only these songs are in it */
 let dupC=null;const dupX=()=>dupC&&page&&page.k=='du'?dupC:null;
 function cpOld(t){const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;opacity:0;top:0';document.body.appendChild(a);a.select();try{document.execCommand('copy')}catch(e){}a.remove()}
@@ -3553,24 +3599,27 @@ function dupPanel(i){const c=dupX();if(!c)return;const g=page.gr[c.g];
  ['a','al','g','y','tr'].forEach(f=>{if(g.skip.has(f))return;const el=pn.querySelector('[data-f="'+f+'"]');if(!el||String(get(i,f)||'').trim())return;const v=g.o.map(o=>D[o][f]).find(x=>x&&String(x).trim());if(!v)return;el.textContent=v;el.classList.add('inh');const k=el.previousElementSibling;if(k)k.insertAdjacentHTML('beforeend','<span class="dmn" data-dmn="'+f+'" role="button" aria-label="Do not copy this">'+ic('minus',14)+'</span>')});
  if(g.cv&&!g.skip.has('cover')){const pi=$('pimg');if(pi){pi.insertAdjacentHTML('beforeend',img(g.cv));pi.insertAdjacentHTML('beforeend','<span class="dmn" data-dmn="cover" role="button" aria-label="Do not copy the photo" style="position:absolute;right:10px;bottom:10px;float:none;z-index:3;width:28px;height:28px">'+ic('minus',16)+'</span>')}}}
 /* the songs that could not be renamed: a quick list, nothing else. Cancel / Try again; hold down on a song to skip it */
-function retryList(fl){const by=pmap();let L=(fl||[]).filter(x=>x&&x.path).map(x=>({p:x.path,i:by.get(x.path),n:x.name||String(x.path).split('/').pop()}));if(!L.length)return;const sel=new Set();
- const draw=()=>{const old=$('rpl'),sc=old?old.scrollTop:0,nS=sel.size;
-  pop('<div style="font-size:18px;font-weight:500">'+L.length+(L.length==1?' song':' songs')+' could not be renamed</div><div style="font-size:13px;color:var(--muted);margin:6px 0 10px;line-height:1.4">'+(nS?'Tap the songs you want to leave alone.':'Hold down on a song to skip it.')+'</div><div id="rpl" style="max-height:42vh;overflow:auto;margin:0 -6px">'+L.map((x,k)=>{const d=x.i!==undefined?D[x.i]:null;return'<div class="r'+(sel.has(k)?' sel':'')+'" data-k="'+k+'" style="gap:10px;padding:6px">'+(d?tl(0,d.p):'')+'<div style="min-width:0;flex:1"><div class="t f-song">'+esc(d?d.t:x.n)+'</div><div class="s f-artist">'+esc(d?(d.a||''):'')+'</div></div></div>'}).join('')+'</div><div style="display:flex;gap:10px;margin-top:14px">'+(nS?'<button class="bc" id="rp1">Back</button><button class="bsv" id="rp3">Skip these ('+nS+')</button>':'<button class="bc" id="rp1">Cancel</button><button class="bsv" id="rp2">Try again</button>')+'</div>',()=>{
+function retryList(fl,R,done){let L=(fl||[]).filter(x=>x&&x.path).map(x=>({p:x.path,n:x.name||String(x.path).split('/').pop(),why:x.why||''}));if(!L.length)return;const sel=new Set();
+ const leave=async l=>{await api('/api/review_skip',{paths:l.map(x=>x.p)});await load()};
+ /* back to a rename list with only these songs; what you had typed for them is kept */
+ const again=async()=>{await leave(L);const by=new Map((R||[]).filter(d=>d.ap).map(d=>[d.ap,d])),at=pmap();
+  const items=L.map(x=>{const o=by.get(x.p);if(o){const c={...o,rn:1};delete c.dr;return c}const i=at.get(x.p),d=i!==undefined?D[i]:{},f=x.p.split('/').pop();return{t:d.t||stem(f),a:d.a||'',al:d.al||'',g:d.g||'',y:d.y||'',tr:d.tr||'',len:d.len||'',f:d.f||'',sz:d.sz||'',p:'',ap:x.p,old:stem(f),of:f,new:f,rc:0,rn:1,nm:1}});
+  SK=[];ps.clear();cur=-1;page=null;D=items.concat(D.filter(d=>!d.rn));go({k:'rn',rev:[],rt:0,scope:true});render()};
+ const draw=()=>{const old=$('rpl'),sc=old?old.scrollTop:0,nS=sel.size,at=pmap();
+  pop('<div style="font-size:18px;font-weight:500">'+L.length+(L.length==1?' song was':' songs were')+' not renamed</div><div style="font-size:13px;color:var(--muted);margin:6px 0 10px;line-height:1.4">'+(done?done+' renamed successfully. ':'')+(nS?'Tap the songs you want to leave alone.':'Hold down on a song to skip it.')+'</div><div id="rpl" style="max-height:40vh;overflow:auto;margin:0 -6px">'+L.map((x,k)=>{const i=at.get(x.p),d=i!==undefined?D[i]:null;return'<div class="r'+(sel.has(k)?' sel':'')+'" data-k="'+k+'" style="gap:10px;padding:6px">'+(d?tl(0,d.p):'')+'<div style="min-width:0;flex:1"><div class="t f-song">'+esc(d?d.t:x.n)+'</div><div class="s" style="white-space:normal">'+esc(x.why)+'</div></div></div>'}).join('')+'</div>'+(nS?'<div style="display:flex;gap:10px;margin-top:14px"><button class="bc" id="rp1">Back</button><button class="bsv" id="rp3">Skip these ('+nS+')</button></div>':'<button class="bsv" id="rp2" style="width:100%;margin-top:14px;flex:none">Try again</button><button class="bc" id="rp4" style="width:100%;margin-top:10px;flex:none">Change tags</button><button class="bc" id="rp1" style="width:100%;margin-top:10px;flex:none">Cancel</button>'),()=>{
    const lst=$('rpl');lst.scrollTop=sc;
    lst.querySelectorAll('.r').forEach(r=>{let t=null,lp=false;const k=+r.dataset.k;r.addEventListener('pointerdown',()=>{lp=false;clearTimeout(t);t=setTimeout(()=>{lp=true;sel.has(k)?sel.delete(k):sel.add(k);draw()},450)});['pointerup','pointercancel','pointerleave'].forEach(ev=>r.addEventListener(ev,()=>clearTimeout(t)));r.addEventListener('click',()=>{if(lp){lp=false;return}if(sel.size){sel.has(k)?sel.delete(k):sel.add(k);draw()}})});
-   $('rp1').onclick=()=>{if(sel.size){sel.clear();draw()}else{md.style.display='none';review()}};
-   if($('rp3'))$('rp3').onclick=()=>{L=L.filter((_,k)=>!sel.has(k));sel.clear();if(!L.length){md.style.display='none';toast('Left unchanged');return}draw()};
-   if($('rp2'))$('rp2').onclick=async()=>{md.style.display='none';pop('<div style="font-size:18px;font-weight:500">Trying again</div><div style="color:var(--muted);margin-top:12px;font-size:14px">Renaming '+L.length+(L.length==1?' song':' songs')+'…</div>');
-    const r=await api('/api/rename_retry',{paths:L.map(x=>x.p)});md.style.display='none';await load();
-    if(!r||r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc((r&&r.error)||'Something went wrong')+'</div>'+okb());return}
-    if(r.fl&&r.fl.length)retryList(r.fl);else{toast((r.ok||0)+((r.ok||0)==1?' song':' songs')+' successfully renamed');await review()}}})};
+   $('rp1').onclick=async()=>{if(sel.size){sel.clear();draw();return}md.style.display='none';await leave(L);await review()};
+   if($('rp3'))$('rp3').onclick=async()=>{const gone=L.filter((_,k)=>sel.has(k));L=L.filter((_,k)=>!sel.has(k));sel.clear();await leave(gone);if(!L.length){md.style.display='none';toast('Left unchanged');await review();return}draw()};
+   if($('rp2'))$('rp2').onclick=async()=>{md.style.display='none';await again();await $('rs').onclick()};
+   if($('rp4'))$('rp4').onclick=async()=>{md.style.display='none';await again();toast('Tap a song to change it, then press Save')}})};
  draw()}
 async function retryListOld(fl){const P=new Set(fl.map(x=>x.path));await api('/api/unmark_songs',{paths:[...P]});await load();quick(P)}
 async function review(){const r=await api('/api/review_list',{});if(r.error){pop('<div>Review list failed:</div><div style="color:var(--muted);font-size:13px;margin-top:8px;word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(r.moved)toast(r.moved+(r.moved==1?' song':' songs')+' moved to To review');if(!REV.length){plAfterAsk();return}let ri=0;
 const end=async()=>{await api('/api/review_done',{});md.style.display='none';await load();toast('Review finished');plNeed=1;plAfterAsk()};
 const next=()=>{ri++;if(ri>=REV.length)end();else show()};
 const ans=async a=>{const it=REV[ri],x=await api('/api/review_answer',{file:it.file,path:it.path,ans:a,dir:it.dir||'now'});if(x.error){toast(x.error);return}next()};
-function show(){const it=REV[ri],no="(can't tell the artist this way)";pop('<div style="font-size:18px;font-weight:500">Songs to review ('+(ri+1)+'/'+REV.length+')</div><div style="display:flex;gap:12px;margin:12px 0"><div style="flex:1;font-size:13px;color:var(--muted2);word-break:break-word">'+esc(it.file)+'</div>'+tl(0,it.path)+'</div><div style="font-size:13px;margin-bottom:6px;word-break:break-word"><span style="color:var(--muted)">Yes:</span> '+esc(it.y||no)+'</div><div style="font-size:13px;word-break:break-word"><span style="color:var(--muted)">No:</span> '+esc(it.n||no)+'</div><div style="display:flex;gap:8px;margin-top:16px"><button class="bt" id="by">Yes</button><button class="bt" id="bn">No</button><button class="bt" id="bs">Skip</button></div><div class="sk" id="sk"><div class="mi" id="s1">Skip this one</div><div class="mi" id="s2">Skip all</div></div>',()=>{$('by').onclick=()=>ans('y');$('bn').onclick=()=>ans('n');$('bs').onclick=()=>{const s=$('sk');s.style.display=s.style.display=='block'?'none':'block'};$('s1').onclick=async()=>{await api('/api/review_skip',{files:[it.file]});next()};$('s2').onclick=async()=>{await api('/api/review_skip',{paths:REV.slice(ri).map(x=>x.path)});end()}})}
+function show(){const it=REV[ri],no="(can't tell the artist this way)";pop('<div style="font-size:18px;font-weight:500">Songs to review ('+(ri+1)+'/'+REV.length+')</div><div style="display:flex;gap:12px;margin:12px 0"><div style="flex:1;font-size:13px;color:var(--muted2);word-break:break-word">'+esc(it.file)+'</div>'+tl(0,it.path)+'</div><div style="font-size:13px;margin-bottom:6px;word-break:break-word"><span style="color:var(--muted)">Yes:</span> '+esc(it.y||no)+'</div><div style="font-size:13px;word-break:break-word"><span style="color:var(--muted)">No:</span> '+esc(it.n||no)+'</div><div style="display:flex;gap:8px;margin-top:16px"><button class="bt" id="by">Yes</button><button class="bt" id="bn">No</button><button class="bt" id="bs">Skip</button></div><div class="sk" id="sk"><div class="mi" id="s1">Skip this one</div><div class="mi" id="s2">Skip all</div></div>',()=>{$('by').onclick=()=>ans('y');$('bn').onclick=()=>ans('n');$('bs').onclick=()=>{const s=$('sk');s.style.display=s.style.display=='block'?'none':'block'};$('s1').onclick=async()=>{await api('/api/review_skip',{paths:[it.path]});next()};$('s2').onclick=async()=>{await api('/api/review_skip',{paths:REV.slice(ri).map(x=>x.path)});end()}})}
 show()}
 const ft=$('ft'),ix=$('ix'),bb=$('bb'),hw=$('hw'),ptr=$('ptr'),pti=$('ptri');let sT=0,lastS=0,hT,drag=false,y0=0,s0=0,lastT=0,busy=0,py0=null,pd=0,curL='',ixOn=false,ixT=null,raf=0,ixDom=null,ixKey='',lmap=null;
 const LAT='ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''),GRK='ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ'.split('');
@@ -4015,7 +4064,7 @@ async function nameFix(){pop('<div style="color:var(--muted)">Checking your song
   document.querySelectorAll('[data-nf]').forEach(el=>el.onclick=e=>{e.stopPropagation();const k=+el.dataset.nf;off.has(k)?off.delete(k):off.add(k);el.style.opacity=off.has(k)?'.35':'1'});
   $('nfc').onclick=()=>{md.style.display='none'};
   $('nfs').onclick=async()=>{pop('<div style="color:var(--muted)">Renaming files…</div>');const y=await api('/api/name_fix',{paths:L.filter((f,k)=>!off.has(k)).map(f=>f.path)});md.style.display='none';await load();const lf=y.left||[];if(y.error||!lf.length){toast(y.error||y.ok+' renamed');return}
-   pop('<div style="font-size:18px;font-weight:500">'+y.ok+' renamed, '+lf.length+' left as before</div><div style="max-height:50vh;overflow-y:auto;margin-top:8px">'+lf.map(f=>'<div style="padding:8px 0;border-bottom:.5px solid var(--separator);word-break:break-word"><div>'+esc(f.name)+'</div><div style="font-size:12px;color:var(--muted)">'+esc(f.why)+'</div></div>').join('')+'</div><div style="display:flex;margin-top:12px"><button class="bc" id="nfx" style="flex:1">Close</button></div>',()=>{$('nfx').onclick=()=>{md.style.display='none'}})}})}
+   pop('<div style="font-size:18px;font-weight:500">'+y.ok+' renamed, '+lf.length+' left as before</div><div style="max-height:50vh;overflow-y:auto;margin-top:8px">'+lf.map(f=>'<div style="padding:8px 0;border-bottom:.5px solid var(--separator);word-break:break-word"><div>'+esc(f.name)+'</div><div style="font-size:12px;color:var(--muted)">'+esc(f.why)+'</div></div>').join('')+'</div><div style="display:flex;margin-top:12px"><button class="bc" id="nfcl" style="flex:1">Close</button></div>',()=>{$('nfcl').onclick=()=>{md.style.display='none'}})}})}
 async function untagRenamed(){const n=D.filter(d=>!d.rn&&d.ma=='1').length;if(!n){toast('No song has the tag');return}
  pop('<div style="font-size:18px;font-weight:500">Removing the tag</div><div style="color:var(--muted);margin-top:12px;font-size:14px">Taking the "renamed" tag off '+n+(n==1?' song':' songs')+'…</div>');
  const r=await api('/api/unmark_renamed',{});md.style.display='none';await load();if(tab==3)renderSet();toast(r&&r.error?r.error:'Tag removed from '+((r&&r.ok)||0)+' songs')}
@@ -4038,7 +4087,7 @@ async function autoFill(names){const wy=ST.auto_date!==0,wa=ST.auto_album!==0;if
  const A=[...byA.values()],L=[];let n=0;const work=async()=>{while(n<A.length){const g=A[n++];let data=null;if(g.a)try{data=await discGet2(g.a,true)}catch(e){}g.L.forEach(i=>{const d=D[i];let ch=false;if(wy&&badY(d.y)){const y=yearFor(d,data);if(y){d.y=y;ch=true}}if(wa&&!String(d.al||'').trim()){const al=albumFor(d,data);if(al){d.al=al;ch=true}}if(ch)L.push(d)})}};
  await Promise.all([work(),work(),work()]);const R=D.filter(d=>!d.rn&&d.ma=='1'&&d.p&&set.has(stem(d.p.split('/').pop())));if(!L.length){await dateMark(R);return}if(await persist(L)){await dateMark(R);render();toast('Album or date added to '+L.length+(L.length==1?' song':' songs'))}}
 function revRows(){const by=pmap(),seen=new Set(),fail=[],tg=[];(page.rev||[]).forEach(x=>{const i=by.get(x.path);if(i!==undefined&&!seen.has(i)){seen.add(i);fail.push(i)}});D.forEach((d,i)=>{if(!d.rn&&d.ma=='review'&&!seen.has(i)){seen.add(i);tg.push(i)}});return{fail,tg}}
-function rnReview(){const g=revRows(),rowR=i=>'<div class="r'+((open()&&i===cur)||ps.has(i)?' sel':'')+'" data-i="'+i+'">'+tl(0,D[i].p)+'<div style="min-width:0"><div class="t">'+esc(get(i,'t'))+'</div><div class="s">'+esc(get(i,'a'))+'</div></div></div>';
+function rnReview(){const g=revRows(),rowR=i=>'<div class="r'+((open()&&i===cur)||ps.has(i)?' sel':'')+(page.chk&&D[i].dr?' dv':'')+'" data-i="'+i+'">'+tl(0,D[i].p)+'<div style="min-width:0"><div class="t">'+esc(get(i,'t'))+'</div><div class="s">'+esc(get(i,'a'))+'</div></div></div>';
  if(!g.fail.length&&!g.tg.length)return'<div style="padding:24px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs to review.</div>';
  let h='';
  if(g.fail.length)h+='<div class="gh"><b>Failed to rename ('+g.fail.length+')</b><span>These songs could not be renamed. They are marked to review when you save.</span></div>'+g.fail.map(rowR).join('');
