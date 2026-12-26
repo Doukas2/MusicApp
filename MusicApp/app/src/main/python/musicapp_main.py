@@ -3378,7 +3378,7 @@ const dsSongs=i=>DS.start({box:()=>ls,sel:'.r[data-i]',key:e=>+e.dataset.i,ancho
 const dsNames=n=>DS.start({box:()=>ls,sel:'.r[data-n]',key:e=>decodeURIComponent(e.dataset.n),anchor:n,set:nsel,draw:dsMark,count:()=>{$('cnt').textContent=nsel.size+' selected'},done:()=>render()});
 const dsPage=(set,sel,key,anchor)=>DS.start({box:()=>pg.querySelector('.pl,#pkl'),sel,key,anchor,set,draw:dsMark,count:()=>{if($('pkn'))$('pkn').textContent=ps.size+' selected'},done:()=>rp()});
 let lng=0,lt=null,lp0=[0,0];
-ls.addEventListener('pointerdown',e=>{const rn=e.target.closest('.r[data-n]');if(rn&&(tab==1||tab==2)){lp0=[e.clientX,e.clientY];lt=setTimeout(()=>{lt=null;lng=1;const n=decodeURIComponent(rn.dataset.n);if(nsOn){nsel.add(n);render()}else nsEnter(n);st=null;dsNames(n)},350);return}const r=e.target.closest('.r[data-i]');if(!r||tab!=0)return;lp0=[e.clientX,e.clientY];lt=setTimeout(()=>{lt=null;lng=1;const i=+r.dataset.i;if(msOn){msel.add(i);msRow(r,i);cntMs()}else enterMs(i);st=null;dsSongs(i)},350)});
+ls.addEventListener('pointerdown',e=>{const rn=e.target.closest('.r[data-n]');if(rn&&(tab==1||tab==2)){lp0=[e.clientX,e.clientY];lt=setTimeout(()=>{lt=null;lng=1;const n=decodeURIComponent(rn.dataset.n);if(nsOn){nsel.add(n);render()}else nsEnter(n);dsNames(n)},350);return}const r=e.target.closest('.r[data-i]');if(!r||tab!=0)return;lp0=[e.clientX,e.clientY];lt=setTimeout(()=>{lt=null;lng=1;const i=+r.dataset.i;if(msOn){msel.add(i);msRow(r,i);cntMs()}else enterMs(i);dsSongs(i)},350)});
 ls.addEventListener('pointermove',e=>{if(lt&&Math.hypot(e.clientX-lp0[0],e.clientY-lp0[1])>8){clearTimeout(lt);lt=null}});
 ['pointerup','pointercancel'].forEach(n=>ls.addEventListener(n,()=>{clearTimeout(lt);lt=null}));
 ls.onclick=e=>{mn.style.display='none';if(tab==3){const th=e.target.closest('[data-th]');if(th){THEME.click(th.dataset.th,th.dataset.v);renderSet();return}const c=e.target.closest('.ck'),w=e.target.closest('.sw'),rm=e.target.closest('[data-rm]'),fp=e.target.closest('[data-fp]'),ad=e.target.closest('[data-add]');
@@ -3934,8 +3934,8 @@ const goTab0=goTab;goTab=function(t,h){const was=tab,r=goTab0(t,h);if(!inP&&t!==
 /* ---- the finger ---- */
 function abort(){if(st&&st.drag){const s=st;st=null;settle(s.eff,0,false)}else st=null;ptr.style.display='none';ptr.style.transform='translateY(-50px)'}
 ls.addEventListener('touchstart',e=>{if(pbusy)finish();if(e.touches.length>1){abort();return}const t=e.touches[0];
-  st={x:t.clientX,y:t.clientY,axis:null,lock:0,eff:0,drag:false,samples:[[t.clientX,e.timeStamp||performance.now()]],pd:0,swipeOK:!msOn&&!page,ptrOK:ls.scrollTop<=0&&(tab<3||tab==4)&&!msOn}},{passive:true});
-ls.addEventListener('touchmove',e=>{if(!st||pbusy)return;if(e.touches.length>1){abort();return}
+  st={x:t.clientX,y:t.clientY,axis:null,lock:0,eff:0,drag:false,samples:[[t.clientX,e.timeStamp||performance.now()]],pd:0,swipeOK:!msOn&&!page,ptrOK:ls.scrollTop<=0&&(tab<3||tab==4)}},{passive:true});
+ls.addEventListener('touchmove',e=>{if(!st||pbusy)return;if(e.touches.length>1||DS.on){abort();return}
   const t=e.touches[0],dx=t.clientX-st.x,dy=t.clientY-st.y;
   if(st.axis===null){if(Math.hypot(dx,dy)<K('lockDistance',10))return;
     st.axis=Math.abs(dx)>Math.abs(dy)?'x':'y';
@@ -4017,7 +4017,7 @@ ft.onpointermove=e=>{if(!drag)return;const h=SC().clientHeight,sh=SC().scrollHei
 pg.addEventListener('scroll',e=>{if(!pkScr()||e.target!==pkScr())return;if(ixOn&&!drag)ixKeep();if(!ftPos()||drag)return;const n=Date.now();if(!sT||n-lastS>250)sT=n;lastS=n;if(n-sT>=700)ft.style.opacity=1;hideLater()},true);
 ft.onpointerup=ft.onpointercancel=()=>{drag=false;window.thUp=Date.now();hideLater();if(ixOn)ixKeep()};
 async function load(){const r=await api('/api/songs'+(vf?'?f=dest':''));ST=Object.assign(ST,await api('/api/settings'));if(r.error||!Array.isArray(r)){D=[];render();pop('<div style="word-break:break-word">'+esc(r.error||'Could not read the songs')+'</div>'+okb());return}
-D=r.map(s=>{const d={p:s.path,t:s.title,a:s.artist,al:s.album,g:s.genre,y:(String(s.year||'').match(/^\d{4}/)||[''])[0],tr:/^\d+$/.test(s.track||'')?s.track:'',len:s.len,f:FM[s.format]||s.format,sz:s.size,added:s.added,ma:s.ma||'',dm:!!s.dm};d._o=snap(d);return d}).sort((a,b)=>b.added-a.added);mergeAlbs();artV=Date.now();cur=-1;render();if(page)renderPage()}
+const picked=msOn?new Set([...msel].map(i=>D[i]&&D[i].p)):null;D=r.map(s=>{const d={p:s.path,t:s.title,a:s.artist,al:s.album,g:s.genre,y:(String(s.year||'').match(/^\d{4}/)||[''])[0],tr:/^\d+$/.test(s.track||'')?s.track:'',len:s.len,f:FM[s.format]||s.format,sz:s.size,added:s.added,ma:s.ma||'',dm:!!s.dm};d._o=snap(d);return d}).sort((a,b)=>b.added-a.added);mergeAlbs();artV=Date.now();cur=-1;if(picked){msel.clear();D.forEach((d,i)=>{if(picked.has(d.p))msel.add(i)});if(msel.size)cntMs();else{msOn=false;mb.style.display='none';fabU()}}render();if(page)renderPage()}
 /* ================= playlists ================= */
 let PL=[],SYN=false,_pm=null,_pmD=null,plPoll=null,plNeed=0,dmv=0,elt=null,ep0=[0,0],_mi=null,_miD=null;
 const SYNB='<div style="display:flex;align-items:center;gap:10px;padding:8px 8px 4px;color:var(--muted);font-size:13px"><span class="spn"></span>Syncing playlists…</div>';
