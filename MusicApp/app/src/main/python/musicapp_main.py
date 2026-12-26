@@ -654,9 +654,11 @@ def _load_cleaner(argv, srcdir=None):
     mod.run_scan = media_scan
     _fin, _plain = mod.finish, mod.move_plain
     def _finish(src, *a, **k):
+        stop_check()
         try: return _fin(src, *a, **k)
         finally: PROG.append(src)
     def _move(src, *a, **k):
+        stop_check()
         try: return _plain(src, *a, **k)
         finally: PROG.append(src)
     mod.finish, mod.move_plain = _finish, _move
@@ -1129,10 +1131,16 @@ class undo_record:
             del UNDO_J[:-5]; undo_save()
         return False
 
+STOP = []     # filled when you tap outside the progress window
+class StopRename(BaseException): pass   # BaseException: the cleaner's own error handling must not swallow it
+def stop_check():
+    if STOP: raise StopRename()
+
 def apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
     with undo_record("a%d" % time.time_ns()):    # (inside a request that already records, this adds nothing)
         rec = UNDO_T.rec
-        res = _apply_edits(edits, skips, rechecks, moves, only)
+        try: res = _apply_edits(edits, skips, rechecks, moves, only)
+        except StopRename: res = {"cancelled": 1, "ok": 0, "failed": 0}
         if isinstance(res, dict) and "error" not in res and (rec["ev"] or rec["files"]): res["undo"] = 1
     return res
 
@@ -1210,6 +1218,7 @@ def _apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
     dups = res.get("dups", 0); DUPN[0] = 0
     updated = 0; rcmv = []
     for rc in rechecks:  # already renamed songs whose name or tags no longer line up
+        stop_check()
         p = rc.get("path")
         if not p or not os.path.exists(p): continue
         try:
@@ -1225,6 +1234,7 @@ def _apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
         if updated or held: res = {"ok": 0, "failed": 0}
         else: return res
     for mv in moves:   # the file takes the name you typed, or else the one the list showed; online finds are renamed here
+        stop_check()
         src, new = mv.get("src"), mv.get("new")
         if not src or not new: continue
         try:
@@ -1260,6 +1270,7 @@ def _apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
           and (p in miss or p in DIFF or p in asked)]   # songs left in To review were skipped, they did not fail
     res["fl"], res["failed"] = fl, len(fl)
     for e in edits:
+        stop_check()
         p = os.path.join(os.path.dirname(e["src"]) if e.get("src") else CFG["dest"], e["new"])
         if not os.path.exists(p): continue
         try:
@@ -2859,6 +2870,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authed(): return self.send({"error": "forbidden"}, 403)
         n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/api/rename_stop": STOP.append(1); return self.send({"ok": 1})
         if self.path == "/api/rename_progress": return self.send({"done": list(PROG)})   # not behind the main lock: read while renaming
         if self.path == "/api/log":
             log("Screen error: " + str(body.get("msg", ""))[:4000]); return self.send({"ok": 1})
@@ -2911,7 +2923,7 @@ class H(BaseHTTPRequestHandler):
                 elif self.path == "/api/review_done": self.send(review_done())
                 elif self.path == "/api/undo_apply": self.send(undo_apply())
                 elif self.path == "/api/rename_apply":
-                    job_begin("Renaming your songs"); res = {}; APPLY.update(running=True, res=None, seen=False); TL.nonet = True; del PROG[:]
+                    job_begin("Renaming your songs"); res = {}; APPLY.update(running=True, res=None, seen=False); TL.nonet = True; del PROG[:]; STOP.clear()
                     try: res = apply_edits(body.get("edits", []), set(body.get("skips", [])), body.get("rechecks", []), body.get("moves", []), body.get("only"))
                     finally:
                         TL.nonet = False
@@ -3485,7 +3497,7 @@ const DG={};
 async function discGet(n,online){const k=skel(n);if(DG[k])return DG[k];const r=await api(online?'/api/discog':'/api/discog_cached',{artist:n});if(r&&r.albums)DG[k]=r;return r}
 let warming=false;
 async function warmDisc(names){if(warming)return;warming=true;try{for(const n of [...new Set((names||[]).filter(Boolean))]){if(DG[skel(n)])continue;const c=await api('/api/discog_cached',{artist:n});if(c&&c.albums){DG[skel(n)]=c;continue}const r=await api('/api/discog',{artist:n});if(r&&r.albums)DG[skel(n)]=r}}catch(e){}warming=false;refreshView()}
-md.addEventListener('click',e=>{if(e.target!==md)return;if(window.__qk&&window.__qk.on){window.__qk.cancel();return}if(srchOn){srchOn=false;srchTok++;md.style.display='none';toast('Canceled');if(window.srchX){const f=window.srchX;window.srchX=null;try{f()}catch(e){}}}else if(tab==3&&!page)md.style.display='none'});
+md.addEventListener('click',e=>{if(e.target!==md)return;if(APPLYING&&md.classList.contains('prog')){api('/api/rename_stop',{});if($('pgt'))$('pgt').textContent='Canceling…';return}if(window.__qk&&window.__qk.on){window.__qk.cancel();return}if(srchOn){srchOn=false;srchTok++;md.style.display='none';toast('Canceled');if(window.srchX){const f=window.srchX;window.srchX=null;try{f()}catch(e){}}}else if(tab==3&&!page)md.style.display='none'});
 async function discStart(n){const tok=++srchTok;srch('Looking for albums by '+esc(n));let r=await api('/api/discog',{artist:n});if(r.error&&tok===srchTok)r=await api('/api/discog',{artist:n});if(tok!==srchTok)return;md.style.display='none';if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}DG[skel(n)]=r;go({k:'ms',artist:n,data:r,m:0,sel:new Set(),selA:new Set(),selMode:false})}
 
 /* ===== the albums of an artist: what you have (white), what is missing (grey) ===== */
@@ -3710,6 +3722,7 @@ async function runApply(P,R,names){APPLYING=true;if(page&&page.k=='rn'){page.rt=
  const sweep=()=>{if(!queue.length)return;const now=new Set(queue.splice(0,Math.ceil(queue.length/12)));shown+=now.size;document.querySelectorAll('#pkl .r[data-i]').forEach(el=>{const d=D[+el.dataset.i];if(d&&now.has(d.ap)){el.classList.add('sweep');setTimeout(()=>el.remove(),320)}});bar(Math.min(99,Math.round(100*shown/want.size)));if($('pgc'))$('pgc').textContent=shown+' of '+want.size};
  const tick=setInterval(sweep,60),poll=setInterval(async()=>{if(busy)return;busy=true;const x=await api('/api/rename_progress',{});if(x&&x.done)add(x.done);busy=false},300);
  let r=await api('/api/rename_apply',P);if(r&&r.error&&/could not reach/.test(r.error))r=await applyWait();clearInterval(poll);
+ if(r&&r.cancelled){clearInterval(tick);if(r.undo)await api('/api/undo_apply',{});api('/api/rename_last_clear',{});try{localStorage.removeItem('retag_apply_names')}catch(e){}md.classList.remove('prog');md.style.display='none';APPLYING=false;UG=null;rp();toast('Renaming canceled. Your changes are kept');return}
  if(r&&!r.error){const bad=new Set((r.fl||[]).map(x=>x.path));add([...want].filter(p=>!bad.has(p)));while(queue.length)await new Promise(k=>setTimeout(k,80));bar(100);if($('pgt')){$('pgt').textContent=bad.size?'Renaming finished':'100% renamed';if(!bad.size)$('pgp').textContent=''}if($('pgc'))$('pgc').textContent=shown+' of '+want.size;await new Promise(k=>setTimeout(k,900))}
  clearInterval(tick);md.classList.remove('prog');APPLYING=false;await applyDone(r,R,names)}
 /* the result is also kept by the app's server: if the phone was in the background and the answer did not arrive, it is fetched when you come back, so the list of failed songs is never skipped */
@@ -4243,7 +4256,7 @@ function rnReview(){const g=revRows(),rowR=i=>'<div class="r'+((open()&&i===cur)
  let h='';
  if(g.fail.length)h+='<div class="gh"><b>Failed to rename ('+g.fail.length+')</b><span>These songs could not be renamed. They are marked to review when you save.</span></div>'+g.fail.map(rowR).join('');
  if(g.fail.length&&g.tg.length)h+='<div style="height:44px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:28px"></div>';
- if(g.tg.length)h+='<div class="gh" style="display:flex;align-items:flex-start;gap:10px"><div style="flex:1;min-width:0"><b>To review ('+g.tg.length+')</b><span>Songs where the app recognised the title or the artist but wants you to take a look.</span></div><button class="bt" id="rtry" style="flex:none;padding:8px 14px">Rename these again</button></div>'+g.tg.map(rowR).join('');
+ h+=g.tg.map(rowR).join('');
  return h}
 async function rnRetry(){const ps_=D.filter(d=>!d.rn&&d.ma=='review').map(d=>d.p);if(!ps_.length)return;await api('/api/review_retry',{paths:ps_});dropRn();page=null;await load();quick()}
 let sdSel=null;
