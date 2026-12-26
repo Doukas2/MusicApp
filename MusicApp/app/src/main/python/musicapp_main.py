@@ -662,6 +662,12 @@ def _load_cleaner(argv, srcdir=None):
         try: return _plain(src, *a, **k)
         finally: PROG.append(src)
     mod.finish, mod.move_plain = _finish, _move
+    _wt = mod.write_tags
+    def _write(path, title, artists):
+        try: _wt(path, title, artists)
+        except mutagen.MutagenError:
+            write_tags(path, {"title": mod.label(title, artists), "artist": artists[0], "albumartist": artists[0]})
+    mod.write_tags = _write
     _orig_decide = mod.decide
     def _decide(stem, known, idx, mode="auto", path=None):
         r = _orig_decide(stem, known, idx, mode, path)
@@ -754,7 +760,7 @@ def _read_song_raw(p):
          "title": os.path.basename(p).rsplit(".", 1)[0], "artist": "", "album": "", "genre": "", "year": "", "track": "", "len": "",
          "size": "%.1f MB" % (os.path.getsize(p) / 1048576), "mime": MIME.get(ext, "audio/" + ext)}
     try:
-        f = mutagen.File(p, easy=True)
+        f = open_tags(p)
         if f is not None:
             for k, t in KEYS.items():
                 v = f.get(t)
@@ -915,16 +921,38 @@ def name_fix(paths):
     after_move(moved, list(moved.values()))
     return {"ok": len(moved), "left": left, "dups": DUPN[0], "undo": 1 if moved else 0}
 
+OTHER_KINDS = ((0, b"\x1a\x45\xdf\xa3", "WebM"), (0, b"RIFF", "WAV"), (0, b"OggS", "Ogg"), (0, b"fLaC", "FLAC"), (4, b"ftyp", "M4A/MP4"))
+
+def open_tags(path):
+    """Like mutagen.File(easy=True). An .mp3 whose audio start cannot be found (stray data, unusual frames) still gets its tags."""
+    try:
+        f = mutagen.File(path, easy=True)
+        if f is not None: return f
+    except mutagen.MutagenError:
+        if not path.lower().endswith(".mp3"): raise
+    if not path.lower().endswith(".mp3"): return None
+    with open(path, "rb") as h: head = h.read(12)
+    for at, mark_, kind in OTHER_KINDS:     # a different format under an .mp3 name: writing MP3 tags into it could break it
+        if head[at:at + len(mark_)] == mark_: raise ValueError("this is really a %s file named .mp3, it needs converting" % kind)
+    from mutagen.easyid3 import EasyID3
+    from mutagen.id3 import ID3NoHeaderError
+    try: f = EasyID3(path)
+    except ID3NoHeaderError: f = EasyID3(); f.filename = path
+    f.info = None
+    return f
+
 def write_tags(path, tags):
-    f = mutagen.File(path, easy=True)
-    if f.tags is None: f.add_tags()
+    f = open_tags(path)
+    easy_id3 = type(f).__name__ == "EasyID3"
+    if not easy_id3 and f.tags is None: f.add_tags()
     for k, v in tags.items():
         if k in KEYS:
             if k == "track" and not str(v).isdigit(): v = ""
             if k == "year": v = re.sub(r"\D", "", str(v))[:4]
             if v: f[KEYS[k]] = [v]
             elif KEYS[k] in f: del f[KEYS[k]]
-    f.save()
+    if easy_id3: f.save(path, v2_version=3)
+    else: f.save()
 
 _SSC = {}
 def song_state(p):
