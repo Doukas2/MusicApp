@@ -1254,8 +1254,10 @@ def _apply_edits(edits, skips=(), rechecks=(), moves=(), only=None):
     why.update({p: "another file has this name but is a different length" for p in DIFF})
     for p in [mv.get("src") for mv in moves]:
         if p: why.setdefault(p, "it could not be renamed")
+    asked = {mv.get("src") for mv in moves} | {x.get("path") for x in rechecks}
     fl = [{"path": p, "name": os.path.basename(p), "why": w} for p, w in why.items()
-          if os.path.exists(p) and (p in miss or song_state(p) not in ("1", "now"))]
+          if os.path.exists(p) and (p in miss or song_state(p) not in ("1", "now"))
+          and (p in miss or p in DIFF or p in asked)]   # songs left in To review were skipped, they did not fail
     res["fl"], res["failed"] = fl, len(fl)
     for e in edits:
         p = os.path.join(os.path.dirname(e["src"]) if e.get("src") else CFG["dest"], e["new"])
