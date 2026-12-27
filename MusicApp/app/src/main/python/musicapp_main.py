@@ -1719,20 +1719,31 @@ def unmark_renamed():
 
 def review_list():
     if not cleaner_ok(): return {"error": "The cleaner is missing from the app file"}
-    c = cleaner(); m = c["m"]; out = []
-    for path in sorted(state_songs("now")):  # songs the cleaner wants you to look at right now
-        f = os.path.basename(path); stem = os.path.splitext(f)[0]; o = {}
+    return {"items": [{"file": os.path.basename(p), "path": p, "dir": "now"} for p in sorted(state_songs("now"))]}
+
+def review_lookup(path):
+    """One waiting song: find it online and give it with and without what is in brackets. Not found anywhere -> To review."""
+    c = cleaner(); m = c["m"]; f = os.path.basename(path); stem = os.path.splitext(f)[0]
+    WEB.update(fails=0, net=True, down=False, until=time.time() + 40); TL.nonet = False; TL.dl = time.time() + PER_SONG
+    try: w = web_resolve(f)
+    except Exception: w = None
+    finally: TL.dl = 0
+    y = n = None
+    if w:
+        br = " ".join(re.findall(r"[\(\[][^\)\]]*[\)\]]", stem))
+        base = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", title_fix(w["title"])).strip()
+        who = ", ".join(c["idx"].lookup(x) for x in w["artists"])
+        n = "%s - %s" % (base, who); y = "%s %s - %s" % (base, br, who) if br else n
+    else:
         try:
-            for key, mode in (("y", "keep"), ("n", "drop")):
+            out = []
+            for mode in ("keep", "drop"):
                 kind, data, _ = m.decide(stem, c["known"], c["idx"], mode, path)
-                o[key] = m.label(*data) if kind == "ok" else None
-        except Exception: o = {"y": None, "n": None}
-        out.append({"file": f, "path": path, "dir": "now", "y": o["y"], "n": o["n"], "why": ""})
-    keep, moved = [], 0
-    for it in out:  # no artist can be found either way: it becomes To review instead of being asked about
-        if it["y"] is None and it["n"] is None: mark(it["path"], "review"); moved += 1
-        else: keep.append(it)
-    return {"items": keep, "moved": moved}
+                out.append(m.label(*data) if kind == "ok" else None)
+            y, n = out
+        except Exception: pass
+    if not (y or n): mark(path, "review"); return {"drop": 1}
+    return {"y": y or n, "n": n or y, "tags": read_song(path)}
 
 def review_answer(f, ans, d="now", text="", path=""):
     c = cleaner(); m = c["m"]
@@ -1929,10 +1940,30 @@ def _cl_mod():
         except Exception: log_exc("cleaner module")
     return _CLM[0]
 
+_LAT = str.maketrans(dict(zip("αβγδεζηθικλμνξοπρσςτυφχψω", "a v g d e z i th i k l m n x o p r s s t y f ch ps o".split())))
+import unicodedata
+def _same_key(x):
+    x = "".join(ch for ch in unicodedata.normalize("NFD", str(x).lower()) if not unicodedata.combining(ch))
+    return re.sub(r"\W", "", re.sub(r"[\(\[].*?[\)\]]", "", x).translate(_LAT))
+
+def track_find(stem):
+    """A name already written as 'Title - Artist' (or reversed): confirm that exact song online, Greek or Latin spelling."""
+    parts = [p.strip() for p in stem.split(" - ")]
+    if len(parts) != 2 or not all(parts): return None
+    for title, rest in (parts, parts[::-1]):
+        artists = [a.strip() for a in rest.split(",") if a.strip()]
+        for q in (artists[0] + " " + title, title):
+            for x in (dz_get("search", {"q": q}) or {}).get("data", []):
+                if _same_key(x.get("title", "")) == _same_key(title) and _same_key(x.get("artist", {}).get("name", "")) == _same_key(artists[0]):
+                    return {"title": title, "artists": artists, "year": ""}
+    return None
+
 def web_resolve(fname):
     """For a file the cleaner could not place: which part of the name is a real artist? Returns {title, artists, year} or None.
     Works with "Artist - Title", "Title - Artist" and names without a dash ("Artist Title", "Title Artist")."""
     stem = os.path.splitext(fname)[0]
+    r = track_find(stem)
+    if r: return r
     s0 = _cl_mod().clean(stem)[0] if _cl_mod() else stem
     parts = [p.strip() for p in s0.split(" - ") if p.strip()][:4]
     if len(parts) >= 2:
@@ -2898,6 +2929,9 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authed(): return self.send({"error": "forbidden"}, 403)
         n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path in ("/api/review_list", "/api/review_lookup"):   # never waits behind background work
+            try: return self.send(review_list() if self.path == "/api/review_list" else review_lookup(body["path"]))
+            except Exception as e: log_exc("review"); return self.send({"error": str(e)})
         if self.path == "/api/rename_stop": STOP.append(1); return self.send({"ok": 1})
         if self.path == "/api/rename_progress": return self.send({"done": list(PROG)})   # not behind the main lock: read while renaming
         if self.path == "/api/log":
@@ -3760,11 +3794,13 @@ async function applyRecover(){if(APPLYING||page)return;const x=await api('/api/r
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')setTimeout(applyRecover,400)});
 async function applyDone(r,R,names){api('/api/rename_last_clear',{});try{localStorage.removeItem('retag_apply_names')}catch(e){}if(UG)undoStep(UG);dropRn();page=null;renderPage();ps.clear();md.style.display='none';
 if(!r||r.error){UG=null;pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc((r&&r.error)||'Something went wrong')+'</div>'+okb());await load();return}
-setTab(0);m=0;vf=0;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),done=(r.ok||0)+(r.updated||0),msgs=[];msgs.push(sg(done)+(done==1?' was':' were')+' renamed successfully');warmDisc(R.map(d=>d.a));if(r.dups)msgs.push(r.dups+(r.dups==1?' duplicate':' duplicates')+' moved to the Trash');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}autoFill(names);if(r.fl&&r.fl.length){retryList(r.fl,R,done)}else{await toasts(msgs);await review()}}
+setTab(0);m=0;vf=0;await load();ls.scrollTop=0;const sg=n=>n+(n==1?' song':' songs'),done=(r.ok||0)+(r.updated||0),msgs=[];msgs.push(sg(done)+(done==1?' was':' were')+' renamed successfully');warmDisc(R.map(d=>d.a));if(r.dups)msgs.push(r.dups+(r.dups==1?' duplicate':' duplicates')+' moved to the Trash');if(r.playlists&&r.playlists.length){plNeed=1;msgs.push(r.playlists.length+(r.playlists.length==1?' playlist':' playlists')+' updated')}window.__after=()=>autoFill(names);if(r.fl&&r.fl.length){retryList(r.fl,R,done)}else{await toasts(msgs);await review()}}
 $('rc').onclick=()=>pop('<div style="text-align:center"><div style="font-size:18px;font-weight:500">Cancel renaming?</div><div style="font-size:14px;color:var(--muted);margin:12px 0 16px;line-height:1.5">Nothing will be renamed and the changes you made in this list will be lost.</div><button class="bsv" id="cr1" style="width:100%;margin-bottom:10px;flex:none">Keep going</button><button class="bc" id="cr2" style="width:100%;flex:none">Cancel renaming</button></div>',()=>{$('cr1').onclick=()=>{md.style.display='none'};$('cr2').onclick=()=>{md.style.display='none';rnCancel()}});
 const rsBase=$('rs').onclick;
 let SNAP=null;const cpSong=d=>({...d,ed:d.ed&&{...d.ed},dr:d.dr&&{...d.dr},_o:d._o&&{...d._o}});
-$('rs').onclick=async()=>{if(!page||page.k!='rn')return rsBase();SNAP={D:D.map(cpSong),rt:page.rt};if(!UG)UG=undoId();if(page.chk){keepDrafts();page.chk=0;chkSync()}else if(D.some(d=>d.dr)){discard();if(D.some(d=>d.dr))return rsBase()}const g=revRows(),T=[...g.fail,...g.tg].map(i=>D[i]),ch=T.filter(d=>d.tv);
+let saving=0;
+$('rs').onclick=async()=>{if(!page||page.k!='rn')return rsBase();if(saving)return;saving=1;try{if(!page.chk&&!D.some(d=>d.dr)){pop('<div id="svw" style="font-size:18px;font-weight:500">Renaming songs…</div>');await new Promise(k=>requestAnimationFrame(()=>setTimeout(k,30)))}await rsMain()}finally{saving=0;if($('svw'))md.style.display='none'}};
+const rsMain=async()=>{SNAP={D:D.map(cpSong),rt:page.rt};if(!UG)UG=undoId();if(page.chk){keepDrafts();page.chk=0;chkSync()}else if(D.some(d=>d.dr)){discard();if(D.some(d=>d.dr))return rsBase()}const g=revRows(),T=[...g.fail,...g.tg].map(i=>D[i]),ch=T.filter(d=>d.tv);
  const both=async()=>{md.style.display='none';pn.style.display='none';cur=-1;if(!await persist(T))return;for(const d of T){d.tv=0;await toRenamed(d,{},true)}await rsBase()};
  if(T.length&&page.rt==1)return both();
  if(!ch.length)return rsBase();
@@ -3808,11 +3844,27 @@ function retryList(fl,R,done){let L=(fl||[]).filter(x=>x&&x.path).map(x=>({p:x.p
    if($('rp4'))$('rp4').onclick=async()=>{md.style.display='none';await again();toast('Tap a song to change it, then press Save')}})};
  draw()}
 async function retryListOld(fl){const P=new Set(fl.map(x=>x.path));await api('/api/unmark_songs',{paths:[...P]});await load();quick(P)}
-async function review(){const r=await api('/api/review_list',{});if(r.error){pop('<div>Review list failed:</div><div style="color:var(--muted);font-size:13px;margin-top:8px;word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(r.moved)toast(r.moved+(r.moved==1?' song':' songs')+' moved to To review');if(!REV.length){UG=null;plAfterAsk();return}let ri=0;
-const end=async()=>{await api('/api/review_done',{});UG=null;md.style.display='none';await load();toast('Review finished');plNeed=1;plAfterAsk()};
+async function review(){const after=()=>{const f=window.__after;window.__after=null;if(f)f()};
+const r=await api('/api/review_list',{});if(r.error){after();pop('<div>Review list failed: '+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(!REV.length){UG=null;after();plAfterAsk();return}
+let ri=0;const C={},look=i=>REV[i]&&(C[i]=C[i]||api('/api/review_lookup',{path:REV[i].path}));
+const end=async()=>{await api('/api/review_done',{});UG=null;md.style.display='none';await load();toast('Review finished');after();plNeed=1;plAfterAsk()};
 const next=()=>{ri++;if(ri>=REV.length)end();else show()};
-const ans=async a=>{const it=REV[ri],x=await api('/api/review_answer',{file:it.file,path:it.path,ans:a,dir:it.dir||'now'});if(x.error){toast(x.error);return}next()};
-function show(){const it=REV[ri],no="(can't tell the artist this way)";pop('<div style="font-size:18px;font-weight:500">Songs to review ('+(ri+1)+'/'+REV.length+')</div><div style="display:flex;gap:12px;margin:12px 0"><div style="flex:1;font-size:13px;color:var(--muted2);word-break:break-word">'+esc(it.file)+'</div>'+tl(0,it.path)+'</div><div style="font-size:13px;margin-bottom:6px;word-break:break-word"><span style="color:var(--muted)">Yes:</span> '+esc(it.y||no)+'</div><div style="font-size:13px;word-break:break-word"><span style="color:var(--muted)">No:</span> '+esc(it.n||no)+'</div><div style="display:flex;gap:8px;margin-top:16px"><button class="bt" id="by">Yes</button><button class="bt" id="bn">No</button><button class="bt" id="bs">Skip</button></div><div class="sk" id="sk"><div class="mi" id="s1">Skip this one</div><div class="mi" id="s2">Skip all</div></div>',()=>{$('by').onclick=()=>ans('y');$('bn').onclick=()=>ans('n');$('bs').onclick=()=>{const s=$('sk');s.style.display=s.style.display=='block'?'none':'block'};$('s1').onclick=async()=>{await api('/api/review_skip',{paths:[it.path]});next()};$('s2').onclick=async()=>{await api('/api/review_skip',{paths:REV.slice(ri).map(x=>x.path)});end()}})}
+const head=it=>'<div style="font-size:18px;font-weight:500">Review now ('+(ri+1)+'/'+REV.length+')</div><div style="margin:12px 0">'+tl(0,it.path)+'</div>';
+const btn=(id,t,extra)=>'<button class="bt" id="'+id+'" style="display:block;width:100%;padding:11px;margin-top:8px;word-break:break-word'+(extra||'')+'">'+t+'</button>';
+async function show(){const it=REV[ri],k=ri;pop(head(it)+'<div style="color:var(--muted)">Looking it up online…</div>');const x=await look(k);look(k+1);if(k!==ri)return;
+ if(!x||x.drop||x.error){next();return}
+ const two=x.y!==x.n;
+ pop(head(it)+(two?btn('by','<small>Yes, with brackets</small><br>'+esc(x.y))+btn('bn','<small>No, without</small><br>'+esc(x.n)):btn('by','<small>Yes</small><br>'+esc(x.y)))+btn('be','Edit')+btn('bs','Skip')+btn('ba','Skip all'),()=>{
+  const ans=async text=>{const z=await api('/api/review_answer',{file:it.file,path:it.path,ans:'t',text,dir:'now'});if(z.error){toast(z.error);return}next()};
+  $('by').onclick=e=>{e.stopPropagation();ans(x.y)};if($('bn'))$('bn').onclick=e=>{e.stopPropagation();ans(x.n)};
+  $('be').onclick=e=>{e.stopPropagation();edit(it,x)};
+  $('bs').onclick=async e=>{e.stopPropagation();await api('/api/review_skip',{paths:[it.path]});next()};
+  $('ba').onclick=async e=>{e.stopPropagation();await api('/api/review_skip',{paths:REV.slice(ri).map(q=>q.path)});end()}})}
+function edit(it,x){const t=x.tags||{},F=[['title','Title'],['artist','Artist'],['album','Album'],['genre','Genre'],['year','Year'],['track','Track']],was={...t,title:it.file.replace(/\.[^.]+$/,'')};
+ pop(head(it)+'<div style="max-height:45vh;overflow-y:auto">'+F.map(([f,l])=>'<div class="k">'+l+'</div><input class="in" id="ed_'+f+'" value="'+esc(was[f]||'')+'" style="width:100%;margin-bottom:8px">').join('')+'</div><div style="display:flex;gap:10px;margin-top:10px"><button class="bc" id="edc" style="flex:1">Back</button><button class="bsv" id="eds" style="flex:1">Save</button></div>',()=>{
+  $('edc').onclick=e=>{e.stopPropagation();show()};
+  $('eds').onclick=async e=>{e.stopPropagation();const tags={};F.forEach(([f])=>tags[f]=$('ed_'+f).value.trim());if(!tags.title){toast('Write a title');return}tags.albumartist=tags.album?tags.artist:'';
+   const z=await api('/api/tags_bulk',{items:[{path:it.path,tags}]});if(z.error){toast(z.error);return}await api('/api/mark',{path:(z.moved||{})[it.path]||it.path,state:'1'});next()}})}
 show()}
 const ft=$('ft'),ix=$('ix'),bb=$('bb'),hw=$('hw'),ptr=$('ptr'),pti=$('ptri');let sT=0,lastS=0,hT,drag=false,y0=0,s0=0,lastT=0,busy=0,py0=null,pd=0,curL='',ixOn=false,ixT=null,raf=0,ixDom=null,ixKey='',lmap=null;
 const LAT='ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''),GRK='ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ'.split('');
