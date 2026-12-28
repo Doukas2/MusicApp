@@ -1717,9 +1717,9 @@ def unmark_renamed():
     finally: job_end("Renamed tag removed", "%d songs" % n)
     return {"ok": n}
 
-def review_list():
+def review_list(everything=False):
     if not cleaner_ok(): return {"error": "The cleaner is missing from the app file"}
-    return {"items": [{"file": os.path.basename(p), "path": p, "dir": "now"} for p in sorted(state_songs("now"))]}
+    return {"items": [{"file": os.path.basename(p), "path": p, "dir": "now"} for p in sorted(set(state_songs("now")) | ({p for p in lib_files() if not song_state(p)} if everything else set()))]}
 
 def review_lookup(path):
     """One waiting song: find it online and give it with and without what is in brackets. Not found anywhere -> To review."""
@@ -2930,7 +2930,7 @@ class H(BaseHTTPRequestHandler):
         if not self.authed(): return self.send({"error": "forbidden"}, 403)
         n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
         if self.path in ("/api/review_list", "/api/review_lookup"):   # never waits behind background work
-            try: return self.send(review_list() if self.path == "/api/review_list" else review_lookup(body["path"]))
+            try: return self.send(review_list(body.get("all")) if self.path == "/api/review_list" else review_lookup(body["path"]))
             except Exception as e: log_exc("review"); return self.send({"error": str(e)})
         if self.path == "/api/rename_stop": STOP.append(1); return self.send({"ok": 1})
         if self.path == "/api/rename_progress": return self.send({"done": list(PROG)})   # not behind the main lock: read while renaming
@@ -2978,7 +2978,7 @@ class H(BaseHTTPRequestHandler):
                 elif self.path == "/api/rename_web": self.send(web_job_start(body.get("rev", [])))
                 elif self.path == "/api/rename_web_status": self.send(web_job_status(int(body.get("since", 0))))
                 elif self.path == "/api/rename_web_cancel": self.send(web_job_cancel())
-                elif self.path == "/api/review_list": self.send(review_list())
+                elif self.path == "/api/review_list": self.send(review_list(body.get("all")))
                 elif self.path == "/api/review_answer": self.send(review_answer(body["file"], body["ans"], body.get("dir", "now"), body.get("text", ""), body.get("path", "")))
                 elif self.path == "/api/review_skip": self.send(review_skip(body.get("paths", [])))
                 elif self.path == "/api/review_retry": self.send(review_retry(body.get("paths", [])))
@@ -3725,6 +3725,8 @@ document.removeEventListener('visibilitychange',Q.vis);
 if(Q.cancelled)return;Q.on=false;
 if(lim&&!r.error){r.items=(r.items||[]).filter(it=>lim.has(it.src));r.rev=(r.rev||[]).filter(x=>lim.has(x.path));r.todo=r.rev.length?r.todo:0}
 if(r.error)SB.stop();
+const none=!lim&&(r.error?/^There are no songs to rename/.test(r.error):!(r.items||[]).length&&!(r.rev||[]).length&&!D.some(d=>!d.rn&&d.ma=='review'));
+if(none){SB.stop();md.style.display='none';await review(true,r.error||'No songs need renaming.');return}
 if(r.error){pop('<div style="word-break:break-word;white-space:pre-wrap">'+esc(r.error)+'</div>'+okb());return}
 if(only&&!(r.items||[]).length&&!(r.rev||[]).length){SB.stop();md.style.display='none';await api('/api/mark_review',{paths:[...only]});await load();toast('These songs could not be renamed. They are in To review');return}
 if(scope&&!(r.items||[]).length&&!(r.rev||[]).length){SB.stop();md.style.display='none';toast('Nothing to rename in the songs you are looking at');return}
@@ -3844,8 +3846,8 @@ function retryList(fl,R,done){let L=(fl||[]).filter(x=>x&&x.path).map(x=>({p:x.p
    if($('rp4'))$('rp4').onclick=async()=>{md.style.display='none';await again();toast('Tap a song to change it, then press Save')}})};
  draw()}
 async function retryListOld(fl){const P=new Set(fl.map(x=>x.path));await api('/api/unmark_songs',{paths:[...P]});await load();quick(P)}
-async function review(){const after=()=>{const f=window.__after;window.__after=null;if(f)f()};
-const r=await api('/api/review_list',{});if(r.error){after();pop('<div>Review list failed: '+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(!REV.length){UG=null;after();plAfterAsk();return}
+async function review(all,msg){const after=()=>{const f=window.__after;window.__after=null;if(f)f()};
+const r=await api('/api/review_list',{all:!!all});if(r.error){after();pop('<div>Review list failed: '+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(!REV.length){UG=null;after();if(msg)pop('<div style="white-space:pre-wrap;word-break:break-word">'+esc(msg)+'</div>'+okb());else plAfterAsk();return}
 let ri=0;const C={},look=i=>REV[i]&&(C[i]=C[i]||api('/api/review_lookup',{path:REV[i].path}).catch(e=>({error:String(e)})));
 let stop=false;(async()=>{for(let i=0;i<REV.length&&!stop;i++){if(i>=ri)await look(i)}})();
 const end=async()=>{stop=true;await api('/api/review_done',{});UG=null;md.style.display='none';await load();toast('Review finished');after();plNeed=1;plAfterAsk()};
@@ -4308,7 +4310,7 @@ pg.addEventListener('contextmenu',e=>{if(e.target.closest('.er')&&!e.target.isCo
 /* ---- advanced settings: the folders every stage of the app uses ---- */
 const ADV=[['dest','Music folder (all your songs)'],['playlists','Playlists folder'],['covers','Album covers folder (pictures)']];
 /* top bar as a pane of glass: see-through tint, a light reflection across it and a bright edge */
-document.head.insertAdjacentHTML('beforeend','<style>html .top{background-color:color-mix(in srgb,var(--top) 60%,transparent);background-image:linear-gradient(158deg,rgba(255,255,255,.17),rgba(255,255,255,.05) 32%,rgba(255,255,255,0) 33%,rgba(255,255,255,0) 68%,rgba(255,255,255,.08)),var(--top-img,none);background-size:100% 100%,var(--top-fit,cover);border:1px solid rgba(255,255,255,.13);border-top:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.2),inset 0 -2px 1px rgba(255,255,255,.12),inset 0 -14px 24px rgba(255,255,255,.05),0 8px 22px rgba(0,0,0,.3);-webkit-backdrop-filter:blur(16px) saturate(180%);backdrop-filter:blur(16px) saturate(180%)}</style>');
+document.head.insertAdjacentHTML('beforeend','<style>html .top{background-color:color-mix(in srgb,var(--top) 92%,transparent);background-image:linear-gradient(158deg,rgba(255,255,255,.035),rgba(255,255,255,.01) 32%,rgba(255,255,255,0) 33%,rgba(255,255,255,0) 68%,rgba(255,255,255,.016)),var(--top-img,none);background-size:100% 100%,var(--top-fit,cover);border:1px solid rgba(255,255,255,.035);border-top:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.04),inset 0 -2px 1px rgba(255,255,255,.025),inset 0 -14px 24px rgba(255,255,255,.01),0 8px 22px rgba(0,0,0,.3);-webkit-backdrop-filter:blur(16px) saturate(180%);backdrop-filter:blur(16px) saturate(180%)}</style>');
 /* the automatic update check stays silent when it fails; say why once, so a missing pop-up is not a mystery */
 window.addEventListener('load',()=>setTimeout(async()=>{if(!(window.Android&&window.Android.installApk))return;let repo='';try{repo=(localStorage.getItem('updRepo')||'').trim()}catch(e){}
  const r=await api('/api/update_check',{repo,token:''});if(r&&r.error&&!r.offline)toast('Update check failed: '+r.error);else if(r&&r.latest!==undefined&&!r.known)toast('Update check: the newest build has no version number')},4000));
