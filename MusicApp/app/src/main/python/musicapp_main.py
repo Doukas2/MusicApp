@@ -3846,12 +3846,13 @@ function retryList(fl,R,done){let L=(fl||[]).filter(x=>x&&x.path).map(x=>({p:x.p
 async function retryListOld(fl){const P=new Set(fl.map(x=>x.path));await api('/api/unmark_songs',{paths:[...P]});await load();quick(P)}
 async function review(){const after=()=>{const f=window.__after;window.__after=null;if(f)f()};
 const r=await api('/api/review_list',{});if(r.error){after();pop('<div>Review list failed: '+esc(r.error)+'</div>'+okb());return}const REV=r.items||[];if(!REV.length){UG=null;after();plAfterAsk();return}
-let ri=0;const C={},look=i=>REV[i]&&(C[i]=C[i]||api('/api/review_lookup',{path:REV[i].path}));
-const end=async()=>{await api('/api/review_done',{});UG=null;md.style.display='none';await load();toast('Review finished');after();plNeed=1;plAfterAsk()};
+let ri=0;const C={},look=i=>REV[i]&&(C[i]=C[i]||api('/api/review_lookup',{path:REV[i].path}).catch(e=>({error:String(e)})));
+let stop=false;(async()=>{for(let i=0;i<REV.length&&!stop;i++){if(i>=ri)await look(i)}})();
+const end=async()=>{stop=true;await api('/api/review_done',{});UG=null;md.style.display='none';await load();toast('Review finished');after();plNeed=1;plAfterAsk()};
 const next=()=>{ri++;if(ri>=REV.length)end();else show()};
 const head=it=>'<div style="font-size:18px;font-weight:500">Review now ('+(ri+1)+'/'+REV.length+')</div><div style="margin:12px 0">'+tl(0,it.path)+'</div>';
 const btn=(id,t,extra)=>'<button class="bt" id="'+id+'" style="display:block;width:100%;padding:11px;margin-top:8px;word-break:break-word'+(extra||'')+'">'+t+'</button>';
-async function show(){const it=REV[ri],k=ri;pop(head(it)+'<div style="color:var(--muted)">Looking it up online…</div>');const x=await look(k);look(k+1);if(k!==ri)return;
+async function show(){const it=REV[ri],k=ri;pop(head(it)+'<div style="color:var(--muted)">Looking it up online…</div>');const x=await look(k);if(k!==ri)return;
  if(!x||x.drop||x.error){next();return}
  const two=x.y!==x.n;
  pop(head(it)+(two?btn('by','<small>Yes, with brackets</small><br>'+esc(x.y))+btn('bn','<small>No, without</small><br>'+esc(x.n)):btn('by','<small>Yes</small><br>'+esc(x.y)))+btn('be','Edit')+btn('bs','Skip')+btn('ba','Skip all'),()=>{
@@ -3859,11 +3860,21 @@ async function show(){const it=REV[ri],k=ri;pop(head(it)+'<div style="color:var(
   $('by').onclick=e=>{e.stopPropagation();ans(x.y)};if($('bn'))$('bn').onclick=e=>{e.stopPropagation();ans(x.n)};
   $('be').onclick=e=>{e.stopPropagation();edit(it,x)};
   $('bs').onclick=async e=>{e.stopPropagation();await api('/api/review_skip',{paths:[it.path]});next()};
-  $('ba').onclick=async e=>{e.stopPropagation();await api('/api/review_skip',{paths:REV.slice(ri).map(q=>q.path)});end()}})}
+  $('ba').onclick=async e=>{e.stopPropagation();stop=true;await api('/api/review_skip',{paths:REV.slice(ri).map(q=>q.path)});end()}})}
 function edit(it,x){const t=x.tags||{},F=[['title','Title'],['artist','Artist'],['album','Album'],['genre','Genre'],['year','Year'],['track','Track']],was={...t,title:it.file.replace(/\.[^.]+$/,'')};
- pop(head(it)+'<div style="max-height:45vh;overflow-y:auto">'+F.map(([f,l])=>'<div class="k">'+l+'</div><input class="in" id="ed_'+f+'" value="'+esc(was[f]||'')+'" style="width:100%;margin-bottom:8px">').join('')+'</div><div style="display:flex;gap:10px;margin-top:10px"><button class="bc" id="edc" style="flex:1">Back</button><button class="bsv" id="eds" style="flex:1">Save</button></div>',()=>{
+ pop(head(it)+'<div style="max-height:45vh;overflow-y:auto">'+F.map(([f,l])=>'<div class="k">'+l+'</div><input class="in" id="ed_'+f+'" value="'+esc(was[f]||'')+'" style="width:100%;margin-bottom:8px">'+(f=='artist'?'<div id="edsg" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>':'')).join('')+'</div><div style="display:flex;gap:10px;margin-top:10px"><button class="bc" id="edc" style="flex:1">Back</button><button class="bsv" id="eds" style="flex:1">Save</button></div>',()=>{
   $('edc').onclick=e=>{e.stopPropagation();show()};
-  $('eds').onclick=async e=>{e.stopPropagation();const tags={};F.forEach(([f])=>tags[f]=$('ed_'+f).value.trim());if(!tags.title){toast('Write a title');return}tags.albumartist=tags.album?tags.artist:'';
+  const ti=$('ed_title'),ar=$('ed_artist'),sg=$('edsg'),names=v=>v.split(',').map(a=>a.trim()).filter(Boolean);
+  const split=()=>{const k=ti.value.lastIndexOf(' - ');return k<0?[ti.value.trim(),[]]:[ti.value.slice(0,k).trim(),names(ti.value.slice(k+3))]};
+  let others=split()[1].slice(1);
+  const fromTitle=()=>{const L=split()[1];others=L.slice(1);if(L.length)ar.value=L[0]};
+  const fromArtist=()=>{const h=split()[0],A=names(ar.value),L=A.length>1?A:A.concat(others.filter(o=>!A.length||nz(o)!=nz(A[0])));ti.value=A.length?h+' - '+L.join(', '):h};
+  const suggest=()=>{const q=nz(ar.value.split(',').pop().trim());const hit=q?artists().map(a=>a.t).filter(a=>a!=='Unknown'&&nz(a).includes(q)&&nz(a)!==q).slice(0,5):[];
+   sg.innerHTML=hit.map(a=>'<button class="bt" style="flex:none;padding:6px 12px">'+esc(a)+'</button>').join('');
+   [...sg.children].forEach((b,j)=>b.onclick=e=>{e.stopPropagation();const p=ar.value.split(',');p[p.length-1]=(p.length>1?' ':'')+hit[j];ar.value=p.join(',');sg.innerHTML='';fromArtist()})};
+  ti.oninput=fromTitle;ar.oninput=()=>{fromArtist();suggest()};ar.onfocus=suggest;
+  if(!ar.value)fromTitle();
+  $('eds').onclick=async e=>{e.stopPropagation();const tags={};F.forEach(([f])=>tags[f]=$('ed_'+f).value.trim());if(!tags.title){toast('Write a title');return}tags.artist=(tags.artist||'').split(',')[0].trim();tags.albumartist=tags.album?tags.artist:'';
    const z=await api('/api/tags_bulk',{items:[{path:it.path,tags}]});if(z.error){toast(z.error);return}await api('/api/mark',{path:(z.moved||{})[it.path]||it.path,state:'1'});next()}})}
 show()}
 const ft=$('ft'),ix=$('ix'),bb=$('bb'),hw=$('hw'),ptr=$('ptr'),pti=$('ptri');let sT=0,lastS=0,hT,drag=false,y0=0,s0=0,lastT=0,busy=0,py0=null,pd=0,curL='',ixOn=false,ixT=null,raf=0,ixDom=null,ixKey='',lmap=null;
@@ -4296,6 +4307,11 @@ pg.addEventListener('contextmenu',e=>{if(e.target.closest('.er')&&!e.target.isCo
 
 /* ---- advanced settings: the folders every stage of the app uses ---- */
 const ADV=[['dest','Music folder (all your songs)'],['playlists','Playlists folder'],['covers','Album covers folder (pictures)']];
+/* top bar as a pane of glass: see-through tint, a light reflection across it and a bright edge */
+document.head.insertAdjacentHTML('beforeend','<style>html .top{background-color:color-mix(in srgb,var(--top) 60%,transparent);background-image:linear-gradient(158deg,rgba(255,255,255,.17),rgba(255,255,255,.05) 32%,rgba(255,255,255,0) 33%,rgba(255,255,255,0) 68%,rgba(255,255,255,.08)),var(--top-img,none);background-size:100% 100%,var(--top-fit,cover);border:1px solid rgba(255,255,255,.13);border-top:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.2),inset 0 -2px 1px rgba(255,255,255,.12),inset 0 -14px 24px rgba(255,255,255,.05),0 8px 22px rgba(0,0,0,.3);-webkit-backdrop-filter:blur(16px) saturate(180%);backdrop-filter:blur(16px) saturate(180%)}</style>');
+/* the automatic update check stays silent when it fails; say why once, so a missing pop-up is not a mystery */
+window.addEventListener('load',()=>setTimeout(async()=>{if(!(window.Android&&window.Android.installApk))return;let repo='';try{repo=(localStorage.getItem('updRepo')||'').trim()}catch(e){}
+ const r=await api('/api/update_check',{repo,token:''});if(r&&r.error&&!r.offline)toast('Update check failed: '+r.error);else if(r&&r.latest!==undefined&&!r.known)toast('Update check: the newest build has no version number')},4000));
 async function advSet(){const s=await api('/api/settings');if(s&&s.eff)ST=Object.assign(ST,s);const updInfo=await UPDATER.info();
  pop('<div style="font-size:18px;font-weight:500">Advanced settings</div><div class="sh" style="margin-top:14px">Folders the app uses</div>'+ADV.map(x=>'<div class="r" data-adv="'+x[0]+'" style="margin-top:8px;padding:10px 12px;background:var(--background)"><div style="min-width:0"><div class="t">'+x[1]+'</div><div class="s" style="word-break:break-all;white-space:normal">'+esc((ST.eff||{})[x[0]]||'')+'</div></div></div>').join('')+'<div class="nt">App folder (the app and its settings live here): '+esc((ST.eff||{}).app||'')+'</div><div class="sh" style="margin-top:18px">File types that count as songs</div><div style="display:flex;flex-wrap:wrap;gap:8px">'+ST.all.map(k=>{const on=ST.types.includes(k);return'<div class="ck'+(on?' on':'')+'" data-ty="'+k+'"><div class="bx">'+(on?CHK:'')+'</div>'+k.toUpperCase()+'</div>'}).join('')+'</div><div class="sh" style="margin-top:18px">When renaming</div><div style="display:flex;flex-wrap:wrap;gap:8px">'+[['date','Add the date automatically',ST.auto_date!==0],['album','Add the album automatically',ST.auto_album!==0]].map(x=>'<div class="ck'+(x[2]?' on':'')+'" data-au="'+x[0]+'"><div class="bx">'+(x[2]?CHK:'')+'</div>'+x[1]+'</div>').join('')+'</div><div class="nt">After a rename the app looks up the release date and the album of the renamed songs online, only where they are empty.</div><div class="sh" style="margin-top:18px">Last.fm key (optional)</div><input class="in" id="lfk2" autocomplete="off" placeholder="Helps Find similar songs" value="'+esc(ST.lastfm||'')+'"><div class="nt">A free key gives better similar-song results. <a href="https://www.last.fm/api/account/create" target="_blank" style="color:var(--accent)">Get one at last.fm</a>: sign in, give the app any name, and paste the API key here.</div><div class="sh" style="margin-top:18px">Spotify keys (optional)</div><input class="in" id="spi" autocomplete="off" placeholder="Client ID" value="'+esc(ST.sp_id||'')+'"><input class="in" id="sps" autocomplete="off" placeholder="Client secret" style="margin-top:8px" value="'+esc(ST.sp_secret||'')+'"><div class="nt">With these, Missing songs by artist also uses Spotify, which has the most complete list. No login needed. <a href="https://developer.spotify.com/dashboard" target="_blank" style="color:var(--accent)">Open the Spotify developer page</a>, create an app (any name, any redirect address such as https://example.com), then paste its Client ID and Client secret here.</div>'+UPDATER.section(updInfo)+'<div style="display:flex;justify-content:center;margin-top:16px"><button class="bsv" id="advc" style="flex:none;padding:10px 36px">Close</button></div>',()=>{
   $('advc').onclick=()=>{md.style.display='none'};UPDATER.bind(cd);cd.querySelectorAll('[data-adv]').forEach(r=>r.onclick=()=>advEdit(r.dataset.adv));
