@@ -511,23 +511,75 @@ def discog(artist, cached_only=False):
     if r.get("albums") or r.get("singles"): cache[key] = r; web_save()
     return r
 
-def _wk_match(stem, title, artist):
-    """Does a file name look like this song (title, and the artist unless the name is just the title)?"""
-    ks, kt, ka = wkey(stem), wkey(title), wkey(artist)
-    if not kt or kt not in ks: return False
-    if ks == kt: return True
-    return bool(ka) and ka in ks and len(ks) <= len(kt) + len(ka) + 28
+_DLJUNK = r"\b(official|music|video|audio|lyrics?|visuali[sz]er|remaster(ed)?|hd|hq|4k|mv|mp3|\d{2,3}\s?kbps|youtube)\b"
+_DLFEAT = r"[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+([^\)\]]+)[\)\]]"
+
+def _bare(t):
+    """A name without brackets, underscores and video words, ready to be compared."""
+    t = re.sub(r"\(.*?\)|\[.*?\]", " ", str(t).replace("_", " "))
+    return re.sub(_DLJUNK, " ", t, flags=re.I)
+
+def _dl_match(p, it):
+    """Is this new file the song that was asked for? Looks at the file name and at the tags it came with."""
+    stem = os.path.splitext(os.path.basename(p))[0]
+    try: inf = read_song(p)
+    except Exception: inf = {}
+    hay = wkey(" ".join([stem.replace("_", " "), str(inf.get("title") or ""), str(inf.get("artist") or "")]))
+    if it.get("loose"):    # typed in the Download tab: every word must be there, in any order
+        words = [wkey(w) for w in re.split(r"\W+", it.get("title", "")) if wkey(w)]
+        return bool(words) and all(w in hay for w in words)
+    kt, ka = wkey(_bare(it.get("title", ""))), wkey(it.get("artist", ""))
+    if not kt or kt not in hay: return False
+    if wkey(_bare(stem)) == kt: return True
+    return bool(ka) and ka in hay
+
+def _visible_folder(home):
+    """Where a downloaded song goes, so that the app really shows it."""
+    srcs = sources()
+    inside = lambda d: any(os.path.abspath(d) == r or os.path.abspath(d).startswith(r + os.sep) for r in srcs)
+    dest = CFG.get("dest") or ""
+    if dest and (CFG.get("move") or not inside(home)):
+        return os.path.abspath(dest) if inside(dest) else srcs[0]
+    return home if inside(home) else srcs[0]
+
+def _take_download(p, it):
+    """Name and tag a downloaded song from what was asked for. Returns its new path."""
+    # a file with the wrong ending cannot take tags: give it the right one first
+    if p.lower().endswith(".mp3"):
+        with open(p, "rb") as h: head = h.read(12)
+        for at, magic, ext in ((4, b"ftyp", ".m4a"), (0, b"fLaC", ".flac"), (0, b"OggS", ".ogg")):
+            if head[at:at + len(magic)] == magic:
+                q = os.path.splitext(p)[0] + ext
+                if not os.path.exists(q): os.rename(p, q); p = q
+                break
+    raw = str(it.get("title", ""))
+    feats = [n for x in re.findall(_DLFEAT, raw, flags=re.I) for n in _split_names(x)]
+    name = title_fix(re.sub(_DLFEAT, "", raw, flags=re.I).strip())
+    artist = str(it.get("artist", "")).strip()
+    full = "%s - %s" % (name, ", ".join([artist] + [f for f in feats if f.lower() != artist.lower()]))
+    folder = _visible_folder(os.path.dirname(p)); os.makedirs(folder, exist_ok=True)
+    here = os.path.join(folder, os.path.basename(p))
+    if os.path.abspath(here) != os.path.abspath(p):
+        if os.path.exists(here):
+            a, b = os.path.splitext(here); here = "%s %s%s" % (a, os.urandom(2).hex(), b)
+        shutil.move(p, here)
+    want = name_for(here, full)
+    if want and not claim_name(here, want): MOVED[here] = want; here = want
+    al = str(it.get("album") or "").strip()
+    tags = {"title": full, "artist": artist, "album": al, "albumartist": artist if al else "",
+            "track": str(it.get("track") or "") if al else ""}
+    if it.get("year"): tags["year"] = str(it["year"])
+    write_tags(here, tags)
+    mark(here, "1")
+    return here
 
 def watch(items):
-    """Look for files you just downloaded: a new audio file whose name matches a song you went to get.
-    A match is renamed the normal way (title first, then the artist, hidden 'renamed' tag) and kept in its folder (or moved to your
-    music folder when that option is on). Other messy songs are not touched. Returns the ids that were found."""
+    """Look for songs you just downloaded. A match is named "Title - Artist", tagged (with its album when you got it
+    from an album) and put where the app shows it. Returns what was found."""
     roots = [os.path.abspath(p) for p in sources()]
     for extra in ("/storage/emulated/0/Download", "/storage/emulated/0/Downloads", "/storage/emulated/0/Music", CFG.get("dest") or ""):
         if extra and os.path.isdir(extra) and os.path.abspath(extra) not in roots: roots.append(os.path.abspath(extra))
-    types = set(CFG.get("types") or [])
-    ok_ext = {"mp3", "m4a", "flac", "ogg"}
-    since = time.time() - 3 * 3600
+    oldest = min([it.get("t", 0) / 1000 for it in items] or [time.time()]) - 600
     cands = []
     def walk(d, depth):
         try: ents = list(os.scandir(d))
@@ -536,39 +588,40 @@ def watch(items):
             try:
                 if e.is_dir(follow_symlinks=False):
                     if depth < 3 and not e.name.startswith(".") and e.name != "Android": walk(e.path, depth + 1)
-                elif e.is_file() and e.stat().st_mtime >= since:
-                    ext = e.name.rsplit(".", 1)[-1].lower()
-                    if ext in ok_ext and (not types or ext in types or ext == "m4a"): cands.append(e.path)
+                elif e.is_file() and not e.name.startswith(".") and e.name.rsplit(".", 1)[-1].lower() in ("mp3", "m4a", "flac", "ogg"):
+                    st = e.stat(); when = max(st.st_mtime, st.st_ctime)
+                    if when >= oldest and time.time() - when > 4: cands.append((when, e.path))   # 4 s: still being written
             except Exception: pass
-    seen_roots = set()
-    for r_ in roots:
-        if r_ not in seen_roots: seen_roots.add(r_); walk(r_, 0)
-    found, done_paths = [], set()
+    for r_ in roots: walk(r_, 0)
+    cands.sort(reverse=True)
+    found, used = [], set()
     stage = os.path.join(APP_DIR, ".watch")
     for it in items:
         hit = None
-        for p in cands:
-            if p in done_paths or not os.path.exists(p): continue
-            stem = os.path.splitext(os.path.basename(p))[0]
-            if _wk_match(stem, it.get("title", ""), it.get("artist", "")) and not song_state(p): hit = p; break
+        for when, p in cands:
+            if p in used or when < it.get("t", 0) / 1000 - 600 or not os.path.exists(p): continue
+            if not song_state(p) and _dl_match(p, it): hit = p; break
         if not hit: continue
-        done_paths.add(hit)
+        used.add(hit)
         try:
+            if not it.get("loose"):
+                new = _take_download(hit, it); used.add(new)
+                found.append({"id": it.get("id"), "path": new}); media_scan([new, hit])
+                continue
             shutil.rmtree(stage, ignore_errors=True); os.makedirs(stage, exist_ok=True)
-            home = os.path.dirname(hit); tmp = os.path.join(stage, os.path.basename(hit)); shutil.move(hit, tmp)
+            home = os.path.dirname(hit); shutil.move(hit, os.path.join(stage, os.path.basename(hit)))
+            moved = []
             try: res = rename_one(stage)
             finally:
-                outs = [os.path.join(stage, f) for f in os.listdir(stage)]
-                target = os.path.abspath(CFG["dest"]) if CFG.get("move") and CFG.get("dest") else home
-                moved = []
-                for f in outs:
+                target = _visible_folder(home)
+                for f in os.listdir(stage):
                     try:
-                        os.makedirs(target, exist_ok=True); t_ = os.path.join(target, os.path.basename(f))
-                        if os.path.exists(t_): t_ = os.path.join(home, os.path.basename(f))
-                        shutil.move(f, t_); moved.append(t_)
+                        os.makedirs(target, exist_ok=True); t_ = os.path.join(target, f)
+                        if os.path.exists(t_): t_ = os.path.join(home, f)
+                        shutil.move(os.path.join(stage, f), t_); moved.append(t_)
                     except Exception: log_exc("watch: move back")
-                if moved: media_scan(moved)
-            if res.get("ok"): found.append(it.get("id"))
+                if moved: media_scan(moved + [hit])
+            if res.get("ok") and moved: found.append({"id": it.get("id"), "path": moved[0]})
         except Exception: log_exc("watch")
     shutil.rmtree(stage, ignore_errors=True)
     return {"found": found}
@@ -1830,6 +1883,59 @@ def dump_cover(path, data):
         if not os.path.exists(out): open(out, "wb").write(png)
     except Exception: log_exc("cover copy")
 
+def cover_file(artist, album):
+    """The picture of this album in the covers folder, or ''."""
+    name = re.sub(r'[\\/:*?"<>|]', "", ("%s - %s" % (artist, album)) if artist else album).strip()[:120]
+    for ext in (".png", ".jpg"):
+        p = os.path.join(covers_dir(), name + ext)
+        if os.path.isfile(p): return p
+    return ""
+
+def online_cover(artist, album):
+    """The official album picture from Deezer, or from iTunes. Returns the image bytes or None."""
+    key = lambda x: re.sub(r"\W", "", _plain_title(re.sub(r" - (Single|EP)$", "", str(x))).lower())
+    urls = []
+    try:
+        for a in (dz_get("search/album", {"q": artist + " " + album}) or {}).get("data", []):
+            if key(a.get("title")) == key(album) and key((a.get("artist") or {}).get("name")) == key(artist):
+                urls.append(a.get("cover_xl") or a.get("cover_big")); break
+    except Exception: log_exc("cover search")
+    if not urls:
+        try:
+            u = "https://itunes.apple.com/search?" + urllib.parse.urlencode({"term": artist + " " + album, "entity": "album", "limit": 15})
+            for a in http_json(u).get("results", []):
+                if key(a.get("collectionName")) == key(album) and key(a.get("artistName")) == key(artist):
+                    urls.append((a.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")); break
+        except Exception: log_exc("cover search")
+    for u in filter(None, urls):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "MusicApp"}), timeout=10) as r:
+                data = r.read(8000000)
+            if data[:4] == b"\x89PNG" or data[:2] == b"\xff\xd8": return data
+        except Exception: log_exc("cover download")
+    return None
+
+def album_cover(artist, album, paths, fresh=()):
+    """Make sure a new album has a picture in the covers folder. The picture it already has is kept;
+    one is downloaded only when it has none. fresh: just downloaded songs, whose own thumbnail gives way."""
+    if not album or album.lower() in ("unknown", "singles", "single"): return {"ok": 0}
+    paths = [p for p in paths if os.path.isfile(p)]
+    data, have = None, cover_file(artist, album)
+    if have:
+        with open(have, "rb") as h: data = h.read()
+    if not data:
+        data = next((d for d in (get_art(p)[0] for p in paths if p not in fresh) if d), None)
+    if not data: data = online_cover(artist, album)
+    if not data: data = next((d for d in (get_art(p)[0] for p in paths) if d), None)
+    if not data: return {"ok": 0}
+    with LOCK:
+        for p in paths:
+            try:
+                if p in fresh or not get_art(p)[0]: set_cover(p, data)
+                else: dump_cover(p, data)
+            except Exception: log_exc("album cover")
+    return {"ok": 1}
+
 def set_cover(path, data):
     try: dump_cover(path, data)
     except Exception: pass
@@ -2947,10 +3053,11 @@ class H(BaseHTTPRequestHandler):
             except Exception as e: self.send(err_obj(e, self.path))
             return
         ensure_dirs()
-        if self.path in ("/api/discog", "/api/discog_cached", "/api/watch"):  # web work and file watching: separate from the main lock
+        if self.path in ("/api/discog", "/api/discog_cached", "/api/watch", "/api/album_cover"):  # web work and file watching: separate from the main lock
             try:
                 if self.path == "/api/watch":
                     with LOCK: self.send(watch(body.get("items") or []))
+                elif self.path == "/api/album_cover": self.send(album_cover(body.get("artist", ""), body.get("album", ""), body.get("paths", []), set(body.get("fresh", []))))
                 else: self.send(discog(body.get("artist", ""), self.path == "/api/discog_cached"))
             except Exception as e: self.send(err_obj(e, self.path))
             return
@@ -3249,7 +3356,7 @@ const FM={MP3:'audio/mpeg',M4A:'audio/mp4',FLAC:'audio/flac',WAV:'audio/wav',OGG
 /* the second word of each line is the icon file (in MusicApp/app/icons) that menu item uses; capitals, - and _ do not matter */
 const OPT=[["Quick rename","Rename"],["Add new artist","Add_new_artist"],["Add songs to artist","Add_songs_to_artist"],["Add entire albums to artist","view-list-as-albums"],["Create new album","Add_album"],["Edit album","Rename"],["Add songs to this artist","Add_songs_to_artist"],["Export song names","music"],["Create new playlist","Create_Playlist"],["Edit playlist","Rename"],["Import playlist","Import_Playlist"],["Export playlist","Export_Playlist"],["Merge artists","Merge_Artists"],["Missing songs by artist","Missing_Artist"],["Update albums","Update_Albums"],["Undo","undo"],["Auto update date","Auto_update_date"],["Delete duplicates","Delete_duplicates"],["Bulk edit","Rename"],["Auto albums","Update_Albums"]];
 OPT.forEach(o=>icLoad(o[1]));['Album_View_1','Album_View_2','check','refresh','music','undo'].forEach(icLoad);
-const SHOW=[[0,16,17,2,1,4,8,13,15],[19,1,2,12,13,15],[4,14,15],[1],[6,12,13],[2,4,8,18],[8,10,11,15]];
+const SHOW=[[0,16,17,2,1,4,8,13,15],[19,1,2,12,13,15],[4,15],[1],[4,6,12,13],[2,4,8,18],[8,10,11,15]];
 let D=[],ST={types:[],all:[],scan:'',dest:'',folders:[],active:[]},m=0,tab=0,cur=-1,pend={},page=null,q='',msOn=false,msel=new Set(),ps=new Set(),kid=0,vf=0,SK=[],artV=Date.now();
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),get=(i,f)=>(i===cur&&f in pend)?pend[f]:D[i][f];
 const lf=t=>{const m=String(t||'').match(/\p{L}/u);return m?m[0]:''},gr=x=>/[\u0370-\u03ff\u1f00-\u1fff]/.test(lf(x.t)),lk=t=>String(t||'').replace(/^[^\p{L}\p{N}]+/u,''),open=()=>pn.style.display=='block',stem=f=>String(f||'').replace(/\.[^.]+$/,'');
@@ -3336,7 +3443,7 @@ function trk(i,sa){return'<div class="tk'+((open()&&i===cur)||asel.has(i)?' sel'
 function pkKind(){const mo=page.mode;if(mo=='simseed'||mo=='simpick')return's';if(mo=='plnew'||mo=='pladd')return['s','r'][page.sub];if(mo=='albums')return'a';if(mo=='to'||mo=='alb')return's';return page.sub==1?'a':'s'}
 function fillPk(){if(page.k!='pk')return fillSimple();const l=$('pkl'),st=l.scrollTop,kd=pkKind();let a;
 if(kd=='a')a=albs().map(o=>({t:o.n,s:o.s,p:o.p}));else if(kd=='r')a=artists();else if(kd=='p')a=plRows();
-else{a=D.map((d,i)=>({t:d.t,i})).filter(x=>!D[x.i].rn);if(page.only)a=a.filter(x=>page.only.has(x.i));if(page.mode=='add'||page.mode=='pladd'){const ex=new Set(page.prev.rows.map(r=>r.i));a=a.filter(x=>!ex.has(x.i))}}
+else{a=D.map((d,i)=>({t:d.t,i})).filter(x=>!D[x.i].rn);if(page.only)a=a.filter(x=>page.only.has(x.i));if(page.mode=='alb'&&page.art)a=a.filter(x=>D[x.i].a===page.art||page.sel.has(x.i));if(page.mode=='add'||page.mode=='pladd'){const ex=new Set(page.prev.rows.map(r=>r.i));a=a.filter(x=>!ex.has(x.i))}}
 const base0=a;a=ord(flt(a,page.q),page.m);const dyl=page.q?ord(fz(base0,page.q),page.m).filter(x=>!x.gap).map(x=>({...x,dym:1})):[];if(dyl.length)a=a.concat([{dymHead:1,first:!a.length}],dyl);
 l.innerHTML=a.map(x=>{if(x.dymHead)return(x.first?'':'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>')+'<div style="color:var(--muted);font-size:13px;padding:0 6px 8px">Did you mean this?</div>';if(x.gap)return'<div style="height:120px"></div>';if(kd=='a')return albBlock(x.t,alIds(x.t))+'<div style="height:22px"></div>';let on,att,sub,p;
 if(kd=='a'){on=allSel(alIds(x.t));att='data-a="'+encodeURIComponent(x.t)+'"';sub=x.s;p=x.p}else if(kd=='r'){on=allSel(arIds(x.t));att='data-pkar="'+encodeURIComponent(x.t)+'"';sub=x.s;p=x.p}else if(kd=='p'){on=page.selP.has(x.t);att='data-pkpl="'+encodeURIComponent(x.t)+'"';sub=x.s;p=x.p}else{on=page.sel.has(x.i);att='data-p="'+x.i+'"';sub=D[x.i].a;p=D[x.i].p}
@@ -3347,7 +3454,7 @@ else if(k=='tr'){h='<div class="hd">'+bk+'<div class="pt">Trash</div></div><div 
 else if(k=='du'){const G=page.gr,rowM=(i,c)=>'<div class="r'+(c?'':' dso')+'" '+(c?'data-dm="':'data-do="')+(c?'':'')+c+'" style="gap:10px;cursor:pointer">'+tl(0,D[i].p)+'<div style="min-width:0;flex:1"><div class="t f-song">'+esc(D[i].t)+'</div><div class="s f-artist">'+esc(D[i].a||'')+(D[i].al?' · '+esc(D[i].al):'')+'</div></div></div>';const nR=G.filter(g=>g.rel).length;h='<div class="hd">'+bk+'<div class="pt">Duplicates ('+(G.length-nR)+(nR?' + '+nR+' related':'')+')</div>'+(page.sel.size?'<div id="dxr" role="button" aria-label="Remove from the list" style="margin-left:auto;width:40px;height:40px;border-radius:50%;background:#ff5c5c;display:flex;align-items:center;justify-content:center;color:var(--background);cursor:pointer">'+ic('minus',22)+'</div>':'')+'</div><div class="pl" style="padding:0 10px"><div class="nt" style="margin:0 8px 14px">The best copy of each song is on top. Tick the pairs you do not want to merge and press the red minus to take them off the list. Merge keeps the top song, gives it the tags it lacks and moves the others to the Trash.</div>'+G.map((g,n)=>(g.rel&&(n==0||!G[n-1].rel)?'<div style="height:30px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div class="nt" style="margin:18px 8px 14px">Possibly the same song. These look alike but something is different (an artist is missing, a typo, a slightly different length). Look at them before you merge: tick the ones that are not the same and take them off the list.</div>':'')+'<div class="dg"><div style="display:flex;align-items:center;gap:6px"><div style="flex:1;min-width:0">'+rowM(g.m,n+'" data-dmi="'+g.m)+'</div><div class="dck'+(page.sel.has(n)?' on':'')+'" data-gs="'+n+'" style="margin-right:8px">'+(page.sel.has(n)?ic('check',16):'')+'</div></div>'+g.o.map(i=>rowM(i,0).replace('data-do="0"','data-do="'+n+':'+i+'"')).join('')+'</div>').join('')+'<div style="height:100px"></div></div>'}
 else if(k=='dt'){const L=page.rt?page.un:page.ch,rowD=x=>{const d=D[x.i];return'<div class="r" style="cursor:default">'+tl(0,d.p)+'<div style="min-width:0;flex:1"><div class="t">'+esc(d.t)+'</div><div class="s">'+esc(d.a||'')+'</div></div>'+(x.y?'<div style="text-align:right;font-size:13px;white-space:nowrap;padding-right:6px"><div style="color:var(--muted)">'+(x.old||'none')+'</div><div style="color:var(--accent)">&rarr; '+x.y+'</div></div>':'')+'</div>'};h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs sm" style="padding:0"><span data-dtt="0" class="'+(page.rt?'':'on')+'">Changed ('+page.ch.length+')</span><span data-dtt="1" class="'+(page.rt?'on':'')+'">Not changed ('+page.un.length+')</span></div></div><div class="pl" style="padding:8px 10px">'+(L.length?L.map(rowD).join(''):'<div style="padding:24px 12px;color:var(--muted);font-size:14px">'+(page.rt?'Every song got a date.':'No dates were found.')+'</div>')+'<div style="height:100px"></div></div>'}
 else if(k=='rn'){h='<div class="hd" style="justify-content:center;padding-bottom:0"><div class="tabs sm" style="padding:0"><span data-rt="0" class="'+(page.rt?'':'on')+'">Renamed songs</span><span data-rt="1" class="'+(page.rt?'on':'')+'">To review ('+(()=>{const g=revRows();return g.fail.length+g.tg.length})()+')</span></div></div>'+(page.rt?'':'<div class="srt"><span id="rcnt">'+ids.filter(i=>D[i].rn).length+(ids.filter(i=>D[i].rn).length==1?' song':' songs')+'</span><button id="psb" style="margin-left:auto">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button></div>')+'<div class="pl" id="pkl" style="padding:0 10px">'+(page.rt?rnReview():(()=>{const rr=ids.filter(i=>D[i].rn),so=a=>ord(a.map(i=>({t:D[i].t,i})),page.m).map(x=>x.gap?x:x.i),LR=x=>x.gap?'<div style="height:120px"></div>':rowH(x),nw=so(rr.filter(i=>!D[i].rc&&!D[i].web)),rcs=so(rr.filter(i=>D[i].rc)),wbs=so(rr.filter(i=>D[i].web&&!D[i].rc));if(!rr.length)return'<div style="padding:24px 12px;color:var(--muted);font-size:14px;line-height:1.5">No songs need renaming.</div>';return nw.map(LR).join('')+(nw.length&&rcs.length?'<div style="height:60px"></div><div style="border-top:1px solid var(--separator);margin:0 6px"></div><div style="height:60px"></div>':'')+rcs.map(LR).join('')+(wbs.length?'<div style="height:120px"></div><div style="font-size:13px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;padding:0 8px 12px">Songs found online</div>'+wbs.map(LR).join(''):'')})())+'<div style="height:100px"></div></div>'}
-else if(k=='pk'){$('xn').textContent=page.mode=='pladd'||page.mode=='simpick'?'Add':page.mode=='simseed'?'Search':page.target!==undefined?'Save':'Next';const so=page.mode=='to'||page.mode=='alb',hd=page.mode=='simseed'?'<div class="pt">Find songs similar to…</div>':page.mode=='simpick'?'<div class="pt">Similar songs</div>':PLM()?'<div class="tabs" style="padding:0">'+['Songs','Artists'].map((n,j)=>'<span data-sub="'+j+'" class="'+(page.sub==j?'on':'')+'">'+n+'</span>').join('')+'</div>':page.mode=='albums'?'<div class="pt">Albums</div>':so?'<div class="pt">Songs</div>':'<div class="tabs" style="padding:0"><span data-sub="0" class="'+(page.sub==0?'on':'')+'">Songs</span><span data-sub="1" class="'+(page.sub==1?'on':'')+'">Albums</span></div>';h=page.open?'<div class="hd ov">'+bk+'</div><div class="pl ov" id="pkl" style="padding:64px 10px 0"></div>':'<div class="hd" style="justify-content:center;padding-bottom:0">'+hd+'</div>'+SR(page.q,'pq')+'<div class="srt"><button id="psb">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button><span style="margin-left:auto" id="pc2"></span></div><div class="pl" id="pkl" style="padding:0 10px"></div>'}
+else if(k=='pk'){$('xn').textContent=page.mode=='pladd'||page.mode=='simpick'?'Add':page.mode=='simseed'?'Search':page.target!==undefined?'Save':'Next';const so=page.mode=='to'||page.mode=='alb',hd=page.mode=='simseed'?'<div class="pt">Find songs similar to…</div>':page.mode=='simpick'?'<div class="pt">Similar songs</div>':PLM()?'<div class="tabs" style="padding:0">'+['Songs','Artists'].map((n,j)=>'<span data-sub="'+j+'" class="'+(page.sub==j?'on':'')+'">'+n+'</span>').join('')+'</div>':page.mode=='albums'?'<div class="pt">Albums</div>':so?'<div class="pt">Songs</div>':'<div class="tabs" style="padding:0"><span data-sub="0" class="'+(page.sub==0?'on':'')+'">Songs</span><span data-sub="1" class="'+(page.sub==1?'on':'')+'">Albums</span></div>';h=page.open?'<div class="hd ov">'+bk+'</div><div class="pl ov" id="pkl" style="padding:64px 10px 0"></div>':'<div class="hd" style="justify-content:center;padding-bottom:0">'+(page.mode=='alb'&&page.art?bk:'')+hd+'</div>'+SR(page.q,'pq')+(page.mode=='alb'&&page.art?'<div style="padding:2px 14px 8px"><button class="bt" id="noart" style="display:inline-flex;align-items:center;gap:8px;flex:none;padding:7px 14px">'+esc(page.art)+ic('x',12,'currentColor')+'</button></div>':'')+'<div class="srt"><button id="psb">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button><span style="margin-left:auto" id="pc2"></span></div><div class="pl" id="pkl" style="padding:0 10px"></div>'}
 else if(k=='pa'){h=simpleHd(bk,'Choose an artist')}
 else if(k=='mg'){h=simpleHd(bk,page.mode=='miss'?'Missing songs: choose an artist':page.mode=='auto'?'Auto create: choose an artist':'Merge artists')}
 else if(k=='ms'){h=msHtml(bk)}
@@ -3367,7 +3474,7 @@ function discard(real){if(real){if(cur>=0&&D[cur])delete D[cur].dr}else if(open(
 function chkSync(){if(page&&page.chk&&!D.some(d=>d.dr))page.chk=0;$('rs').textContent=page&&page.chk?'Save all changes':(page&&page.retry?'Try again':'Save')}
 function closeP(){dupC=null;discard();pn.style.display='none';render();if(page)rp()}
 function pick(i){if(open()&&i===cur){closeP();return}if(open())discard();openP(i)}
-async function persist(list,noUndo){const ch=(list||D).filter(d=>d.p&&d._o&&['t','a','al','g','y','tr'].some(k=>d[k]!==d._o[k]));if(!ch.length)return true;const r=await api('/api/tags_bulk',{items:ch.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return false}ch.forEach(d=>{if(r.moved&&r.moved[d.p])d.p=r.moved[d.p]});if(!UG&&!noUndo)undoPush(ch);PCT.clear();ch.forEach(d=>d._o=snap(d));return true}
+async function persist(list,noUndo){const ch=(list||D).filter(d=>d.p&&d._o&&['t','a','al','g','y','tr'].some(k=>d[k]!==d._o[k]));if(!ch.length)return true;const r=await api('/api/tags_bulk',{items:ch.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return false}ch.forEach(d=>{if(r.moved&&r.moved[d.p])d.p=r.moved[d.p]});if(!UG&&!noUndo)undoPush(ch);PCT.clear();const moved=UG||noUndo||NOCOVER?[]:ch.filter(d=>d.al&&d.al!==d._o.al);ch.forEach(d=>d._o=snap(d));if(moved.length)coverFor(moved);return true}
 const UNDO=(()=>{try{return JSON.parse(localStorage.getItem('retag_undo')||'[]').slice(-5)}catch(e){return[]}})();
 const undoSave=()=>{try{localStorage.setItem('retag_undo',JSON.stringify(UNDO))}catch(e){}};
 function undoPush(ch){UNDO.push({k:'t',L:ch.map(d=>({p:d.p,v:Object.assign({},d._o)}))});while(UNDO.length>5)UNDO.shift();undoSave()}
@@ -3384,16 +3491,17 @@ function pickPhoto(cb){const f=$('fi');f.onchange=e=>{const file=e.target.files[
 async function setCover(p,url){return api('/api/cover',{path:p,data:url.split(',')[1]})}
 function newAlbum(){md.style.display='flex';cd.innerHTML='<div style="font-size:18px;font-weight:500">Create new album</div><div style="font-size:13px;color:var(--muted);margin-top:14px">Album title</div><input class="in" id="nm" autocomplete="off"><div id="er" style="font-size:13px;color:#ff9a9a;min-height:18px;margin:4px 0 8px"></div><div style="display:flex;gap:10px"><button class="bc" id="ac">Cancel</button><button class="bsv" id="ax">Next</button></div>';const i=$('nm'),er=$('er');i.focus();$('ac').onclick=()=>{md.style.display='none'};$('ax').onclick=()=>{const v=i.value.trim();if(!v){er.textContent='Enter an album title';return}photoQ(v)}}
 function photoQ(name){cd.innerHTML='<div style="font-size:18px;font-weight:500">Add a photo?</div><div style="font-size:14px;color:var(--muted);margin:12px 0 16px">Every song in this album will use it.</div><div style="display:flex;gap:10px"><button class="bsv" id="py">Choose from Gallery</button><button class="bt" id="ps">Skip</button></div><button class="bc" id="pc" style="width:100%;margin-top:12px;flex:none">Cancel</button>';$('pc').onclick=()=>{md.style.display='none'};$('ps').onclick=()=>afterPhoto(name,'');$('py').onclick=()=>pickPhoto(c=>afterPhoto(name,c))}
-function afterPhoto(name,c){md.style.display='none';if(msOn){const s=[...msel];exitMs();openNew(name,c,s)}else go(np({k:'pk',mode:'alb',name,photo:c}))}
+let NEWART='';
+function afterPhoto(name,c){md.style.display='none';if(msOn){const s=[...msel];exitMs();openNew(name,c,s)}else go(np({k:'pk',mode:'alb',name,photo:c,art:NEWART}))}
 const mk=(i,num)=>({k:++kid,i,t:D[i].t,num,typed:0});
 function tagsOf(L){const f=x=>L.map(i=>D[i][x]).find(Boolean)||'';return{a:f('a'),g:f('g'),y:f('y')}}
 function openNew(name,photo,ids){go({k:'ed',isNew:1,name,photo,tags:{a:'',g:'',y:''},t0:{a:'',g:'',y:''},rows:ids.map((i,p)=>mk(i,String(p+1)))})}
 function openEd(n){const L=D.map((d,i)=>i).filter(i=>!D[i].rn&&D[i].al===n).sort((x,y)=>(+D[x].tr||99)-(+D[y].tr||99)),t=tagsOf(L);go({k:'ed',isNew:0,name:n,photo:'',tags:{...t},t0:{...t},rows:L.map(i=>mk(i,D[i].tr&&D[i].tr!=='0'?D[i].tr:''))})}
-async function saveEd(){const p=page,L=[];let art=p.tags.a||p.t0.a;if(!art&&p.rows.length)art=D[p.rows[0].i].a||'';p.rows.forEach(r=>{const d=D[r.i];d.al=p.name;d.tr=/^\d+$/.test(r.num||'')?r.num:'';d.t=r.t;['g','y'].forEach(x=>{if(p.tags[x]!==p.t0[x])d[x]=p.tags[x]});if(art){if(d.a!==art||!/ - /.test(d.t))setArtist(d,art)}else d.a='';L.push(d)});if(!await persist(L))return;if(p.photo){for(const d of L)await setCover(d.p,p.photo);artV=Date.now()}toast('Album saved');if(p.isNew){page=null;renderPage();setTab(2);render();go({k:'al',n:p.name})}else{page=p.prev;page.n=p.name;renderPage();render()}}
+async function saveEd(){const p=page,L=[];let art=p.tags.a||p.t0.a;if(!art&&p.rows.length)art=D[p.rows[0].i].a||'';p.rows.forEach(r=>{const d=D[r.i];d.al=p.name;d.tr=/^\d+$/.test(r.num||'')?r.num:'';d.t=r.t;['g','y'].forEach(x=>{if(p.tags[x]!==p.t0[x])d[x]=p.tags[x]});if(art){if(d.a!==art||!/ - /.test(d.t))setArtist(d,art)}else d.a='';L.push(d)});NOCOVER=!!p.photo;const okp=await persist(L);NOCOVER=false;if(!okp)return;if(p.photo){for(const d of L)await setCover(d.p,p.photo);artV=Date.now()}toast('Album saved');if(p.isNew){page=null;renderPage();setTab(2);render();go({k:'al',n:p.name})}else{page=p.prev;page.n=p.name;renderPage();render()}}
 function commit(d,v){const p=page;if(d=='name')p.name=v;else if(d in p.tags)p.tags[d]=v;else{const r=p.rows.find(x=>x.k==d.slice(1));if(!r)return;if(d[0]=='t'){r.t=v;r.edited=1}else if(v!==r.num){r.num=v;r.typed=1;if(p.k=='ped'){p.rows.sort((a,b)=>(parseFloat(a.num)||1e9)-(parseFloat(b.num)||1e9)||(b.typed?1:0)-(a.typed?1:0));plRenum(p)}else p.rows.sort((a,b)=>(parseFloat(a.num)||1e9)-(parseFloat(b.num)||1e9));rp()}}}
 let noC=0,plong=0,plt=null,pp=[0,0];
 pg.onclick=e=>{if(plong){plong=0;return}if(noC)return;if(page&&(page.k=='du'||page.k=='tr')&&pgDupClick(e))return;if(page&&page.k=='ed'&&!page.isNew&&e.target.closest('#delAlb')){delAlbumAsk();return}if(e.target.closest('#rmv')){page.k=='pl'?removeFromPl():removeFromAlbum();return}
-if(page&&page.k=='ped'&&plEdClick(e))return;if(e.target.closest('#bk')&&page&&page.k=='pk'&&page.open){page.open=null;renderPage();return}
+if(page&&page.k=='ped'&&plEdClick(e))return;if(page&&page.k=='pk'&&page.mode=='alb'&&page.art){if(e.target.closest('#noart')){page.art='';renderPage();return}if(e.target.closest('#bk')){page=page.prev;renderPage();return}}if(e.target.closest('#bk')&&page&&page.k=='pk'&&page.open){page.open=null;renderPage();return}
 if(e.target.closest('#bk')){asel.clear();if(!msOn)mb.style.display='none';page=page.prev||null;renderPage();return}
 if(page&&page.k=='ms'){const c=e.target.closest('[data-m]');if(c){msAct(c.dataset.m);return}}
 if(page&&page.k=='upl'){const c=e.target.closest('[data-aln]');if(c){go({k:'al',n:decodeURIComponent(c.dataset.aln)});return}}
@@ -3431,7 +3539,7 @@ pg.addEventListener('pointerdown',e=>{const t=e.target.closest('.tk[data-i]');if
 pg.addEventListener('pointermove',e=>{if(alt&&Math.hypot(e.clientX-ap0[0],e.clientY-ap0[1])>8){clearTimeout(alt);alt=null}});
 ['pointerup','pointercancel'].forEach(n=>pg.addEventListener(n,()=>{clearTimeout(alt);alt=null}));
 let qT=null,qW=null;const tagConv=()=>{clearTimeout(qW);if(tab==0&&/^(rename|renamed|tag|tagged)$/i.test((q||'').trim())){tagF=true;q='';$('q').value='';render()}};$('q').oninput=e=>{q=e.target.value;clearTimeout(qT);qT=setTimeout(render,120);clearTimeout(qW);qW=setTimeout(tagConv,1200)};$('q').addEventListener('keydown',e=>{if(e.key=='Enter')tagConv()});$('q').addEventListener('blur',tagConv);
-$('xc').onclick=()=>{if(page.k=='ms'){page.sel.clear();page.selA.clear();rp();return}const k=page.k,md2=page.mode;page=(k=='ed'&&!page.isNew)||(k=='ped'&&!page.isNew)||md2=='to'||md2=='add'||md2=='pladd'||md2=='simseed'||md2=='simpick'?page.prev:null;renderPage();toast('Canceled')};
+$('xc').onclick=()=>{if(page.k=='ms'){page.sel.clear();page.selA.clear();rp();return}const k=page.k,md2=page.mode;page=(k=='ed'&&!page.isNew)||(k=='ped'&&!page.isNew)||md2=='to'||md2=='add'||md2=='pladd'||md2=='simseed'||md2=='simpick'||page.art?page.prev:null;renderPage();toast('Canceled')};
 $('xn').onclick=async()=>{if(page.k=='ms'){msNext();return}if(page.k=='mg'){mergeNext();return}if(page.k=='ed'){saveEd();return}if(page.k=='dt'){dtApply();return}if(page.k=='du'){dupMerge();return}if(page.k=='tr'){trRecover();return}if(page.k=='ped'){savePlEd();return}if(page.mode=='simseed'){simSearch();return}if(page.mode=='simpick'){simAdd();return}if(PLM()){plPicked();return}if(!page.sel.size&&!page.selA.size){toast('Select a song first');return}const mo=page.mode;
 if(mo=='alb'){openNew(page.name,page.photo,[...page.sel]);return}
 if(mo=='add'){const ed=page.prev,idx=new Set(page.sel);D.forEach((d,i)=>{if(page.selA.has(d.al))idx.add(i)});const ex=new Set(ed.rows.map(r=>r.i));const art=ed.tags.a||ed.t0.a||(ed.rows.length?D[ed.rows[0].i].a:'');[...idx].filter(i=>!ex.has(i)).forEach(i=>{const r=mk(i,String(ed.rows.length+1));if(art){const dd=D[i],pp=dd.t.lastIndexOf(' - '),tr=pp>0?dd.t.slice(pp+3).split(', '):[''];tr[0]=art;r.t=(pp>0?dd.t.slice(0,pp):dd.t)+' - '+tr.join(', ')}ed.rows.push(r)});page=ed;renderPage();return}
@@ -3539,8 +3647,8 @@ $('tb').onclick=e=>{const s=e.target.closest('span');if(!s)return;pagerGo(+s.dat
 $('sb').onclick=()=>{m=(m+1)%3;render()};
 $('plv').onclick=()=>{ALBV=!ALBV;try{localStorage.setItem('albview',ALBV?'1':'0')}catch(e){}render()};
 $('fc').onclick=async()=>{if(tagQ()){tagF=false;render();return}vf=0;await load();toast('Showing the scan folder')};
-fab.onclick=()=>{const k0=page&&page.k;if(k0=='al'){openEd(page.n);return}if(k0=='pl'){openPlEd(page.n);return}if(mn.style.display=='block'){mn.style.display='none';return}const k=k0=='pa'?3:k0=='ar'?4:msOn?5:tab==4?6:tab;mn.style.bottom=(msOn&&!page?144:84)+'px';mn.innerHTML=SHOW[k].map(i=>'<div class="mi" data-i="'+i+'">'+ic(OPT[i][1],24)+OPT[i][0]+'</div>').join('');mn.style.display='block'};
-mn.onclick=e=>{const o=e.target.closest('.mi');if(!o)return;qoUntil=Date.now()+2500;mn.style.display='none';const i=+o.dataset.i;if(i==0)quick();else if(i==1)addArtist();else if(i==2){if(msOn)go({k:'pa',src:{sel:new Set(msel),selA:new Set()}});else go(np({k:'pk',mode:'songs'}))}else if(i==19)autoAlbums();else if(i==3)go(np({k:'pk',mode:'albums',sub:1}));else if(i==4){if(msOn)newAlbum();else autoOrManual()}else if(i==17)dupStart();else if(i==5)go({k:'el'});else if(i==6)go(np({k:'pk',mode:'to',target:page.n}));else if(i==7)exportNames();else if(i==8){if(msOn)plAsk(n=>{const sl=[...msel];exitMs();openNewPl(n,sl)});else createPl()}else if(i==9)editPlPick();else if(i==10)importPl();else if(i==11)exportPlPick();else if(i==12)mergeArtists();else if(i==13)mergeArtists('miss');else if(i==14)updAlbums();else if(i==15)undoLast();else if(i==16)dateScan();else if(i==18)bulkEdit()};
+fab.onclick=()=>{const k0=page&&page.k;if(k0=='al'){openEd(page.n);return}if(k0=='pl'){openPlEd(page.n);return}if(mn.style.display=='block'){mn.style.display='none';return}const k=k0=='pa'?3:k0=='ar'?4:msOn?5:tab==4?6:tab;mn.style.bottom=(msOn&&!page?144:84)+'px';mn.innerHTML=SHOW[k].filter(i=>!(i==4&&k0=='ar'&&page.n==='Unknown')).map(i=>'<div class="mi" data-i="'+i+'">'+ic(OPT[i][1],24)+OPT[i][0]+'</div>').join('');mn.style.display='block'};
+mn.onclick=e=>{const o=e.target.closest('.mi');if(!o)return;qoUntil=Date.now()+2500;mn.style.display='none';const i=+o.dataset.i;if(i==0)quick();else if(i==1)addArtist();else if(i==2){if(msOn)go({k:'pa',src:{sel:new Set(msel),selA:new Set()}});else go(np({k:'pk',mode:'songs'}))}else if(i==19)autoAlbums();else if(i==3)go(np({k:'pk',mode:'albums',sub:1}));else if(i==4){NEWART=page&&page.k=='ar'?page.n:'';if(msOn)newAlbum();else autoOrManual()}else if(i==17)dupStart();else if(i==5)go({k:'el'});else if(i==6)go(np({k:'pk',mode:'to',target:page.n}));else if(i==7)exportNames();else if(i==8){if(msOn)plAsk(n=>{const sl=[...msel];exitMs();openNewPl(n,sl)});else createPl()}else if(i==9)editPlPick();else if(i==10)importPl();else if(i==11)exportPlPick();else if(i==12)mergeArtists();else if(i==13)mergeArtists('miss');else if(i==15)undoLast();else if(i==16)dateScan();else if(i==18)bulkEdit()};
 const baseT=t=>{t=String(t||'');const i=t.lastIndexOf(' - ');return(i>0?t.slice(0,i):t).replace(/\(.*?\)|\[.*?\]/g,'').trim()};
 const _gl={α:'a',β:'v',γ:'g',δ:'d',ε:'e',ζ:'z',η:'i',θ:'th',ι:'i',κ:'k',λ:'l',μ:'m',ν:'n',ξ:'ks',ο:'o',π:'p',ρ:'r',σ:'s',ς:'s',τ:'t',υ:'y',φ:'f',χ:'h',ψ:'ps',ω:'o'};
 /* consonants only, so AUTOKINHTO / PROSEFHI / SPIRTO KE VENZINI meet their Greek titles */
@@ -3557,18 +3665,23 @@ function pendAdd(p){PEND=PEND.filter(x=>!(sameT(x.title,p.title)&&skel(x.artist)
 function refreshView(){if(page&&(page.k=='al'||page.k=='ms'))rp();else if(!page&&tab==2)render()}
 let pendBusy=false;
 async function pendTick(){if(pendBusy||!PEND.length||D.some(d=>d.rn))return;pendBusy=true;try{
- const now=Date.now(),gone=PEND.filter(x=>now-x.t>300000);
- if(gone.length){PEND=PEND.filter(x=>now-x.t<=300000);pendSave();refreshView()}
- if(!PEND.length)return;
- const r=await api('/api/watch',{items:PEND.map(x=>({id:x.t,title:x.title,artist:x.artist}))});
- if(!r||!r.found||!r.found.length)return;
- const f=new Set(r.found),got=PEND.filter(x=>f.has(x.t));PEND=PEND.filter(x=>!f.has(x.t));pendSave();
- await load();const L=[];
- got.forEach(x=>{if(!x.album)return;if(!D.some(d=>!d.rn&&(d.al||'').trim()&&skel(d.al)==skel(x.album)))return;const i=D.findIndex(d=>!d.rn&&!(d.al||'').trim()&&sameT(d.t,x.title));if(i>=0){const d=D[i];d.al=x.album;d.tr=String(x.track||'');if(x.year&&!d.y)d.y=x.year;L.push(d)}});
- if(L.length)await persist(L);
- render();refreshView();toast(got.length+(got.length==1?' song':' songs')+' found and renamed');warmDisc(got.map(x=>x.artist))
+ const pid=x=>x.t+'|'+x.title;
+ const r=await api('/api/watch',{items:PEND.map(x=>({id:pid(x),t:x.t,title:x.title,artist:x.artist,album:x.album?((albs().find(a=>skel(a.n)==skel(x.album))||{}).n||x.album):'',track:x.track,year:x.year,loose:!!x.loose}))});
+ const F=new Map(((r&&r.found)||[]).map(f=>[f.id,f.path])),got=PEND.filter(x=>F.has(pid(x))),now=Date.now(),before=PEND.length;
+ PEND=PEND.filter(x=>!F.has(pid(x))&&now-x.t<=86400000);
+ if(PEND.length!==before){pendSave();refreshView()}
+ if(!got.length)return;
+ await load();
+ const fresh=got.map(x=>F.get(pid(x)));coverFor(D.filter(d=>fresh.includes(d.p)&&d.al),fresh);
+ render();refreshView();toast(got.length+(got.length==1?' song':' songs')+' found and renamed');warmDisc(got.map(x=>x.artist).filter(Boolean))
 }finally{pendBusy=false}}
-setInterval(()=>{if(document.visibilityState==='visible')pendTick()},30000);
+/* every album that just got songs: keep its picture in the covers folder, download one if it has none */
+let NOCOVER=false;
+async function coverFor(L,fresh){const names=[...new Set(L.map(d=>d.al).filter(Boolean))];if(!names.length)return;let done=0;
+ for(const al of names){const S=D.filter(d=>!d.rn&&d.p&&d.al===al);if(!S.length)continue;const c={};S.forEach(d=>{c[d.a]=(c[d.a]||0)+1});const artist=Object.keys(c).sort((a,b)=>c[b]-c[a])[0];
+  const r=await api('/api/album_cover',{artist,album:al,paths:S.map(d=>d.p),fresh:fresh||[]});if(r&&r.ok)done++}
+ if(done){artV=Date.now();if(!page){render()}else if(page.k=='al'||page.k=='ar')rp()}}
+setInterval(()=>{if(document.visibilityState==='visible')pendTick()},15000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pendTick()});
 
 /* ===== online album lists (remembered by the app) ===== */
@@ -3723,13 +3836,6 @@ function linkPick(title,artist,here){const v=document.createElement('div');v.sty
     const c=await discGet2(artist,true),opts=[];((c&&c.albums)||[]).forEach(al=>al.tracks.forEach((t,j)=>{if(skel(baseT(t.title))==skel(baseT(title))&&!opts.some(o=>o.al===al.title))opts.push({al:al.title,tr:String(t.n||j+1),y:al.year})}));
     if(here)opts.sort((p,q)=>(skel(q.al)==skel(here))-(skel(p.al)==skel(here)));render();if(page)renderPage();if(opts.length)albPreview([{d,k:0,opts}]);else toast('Linked')}})})};
  songs(artist)}
-/* Albums tab update: each album is searched under its own artist; only changed albums are previewed */
-async function updAlbums(){const AL=albs(),C=[],seen=new Set();let k=0,stop=false;
- pop('<div id="uap" style="font-size:16px">Checking albums…</div><button class="bc" id="uas" style="width:100%;margin-top:12px">Cancel</button>',()=>{$('uas').onclick=()=>{stop=true;md.style.display='none'}});
- const work=async()=>{while(k<AL.length&&!stop&&md.style.display!=='none'){const al=AL[k++],cnt={};D.forEach(d=>{if(!d.rn&&d.al===al.n)cnt[d.a]=(cnt[d.a]||0)+1});const art=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a])[0];if($('uap'))$('uap').textContent='Checking albums… '+k+'/'+AL.length;if(!art)continue;
-  try{const c=await discGet2(art,true),ol=((c&&c.albums)||[]).find(x=>skel(x.title)==skel(al.n))||await albFind(art,al.n);if(!ol)continue;
-   songsOf(art).map(i=>D[i]).forEach(d=>{if(d.rn||seen.has(d)||((d.al||'').trim()&&d.al!==al.n))return;const j=ol.tracks.findIndex(t=>sameT(d.t,t.title));if(j<0)return;const tr=String(ol.tracks[j].n||j+1);if(d.al===al.n&&d.tr===tr)return;seen.add(d);C.push({d,k:0,opts:[{al:al.n,tr,y:ol.year}]})})}catch(e){}}};
- await Promise.all(Array.from({length:4},work));if(stop||md.style.display==='none')return;md.style.display='none';if(C.length)albPreview(C);else toast('No changes found')}
 async function albumPlan(a){const c=await discGet2(a,true);if(!c||!c.albums)return null;const L=songsOf(a).map(i=>D[i]).filter(d=>!d.rn),have=albs().map(x=>x.n),name=t=>have.find(h=>skel(h)==skel(t))||t;
  const M=c.albums.map(al=>({al,hit:new Map()}));M.forEach(m=>L.forEach(d=>{const j=(m.al.tracks||[]).findIndex(t=>sameT(d.t,t.title));if(j>=0)m.hit.set(d,{al:name(m.al.title),tr:String(m.al.tracks[j].n||j+1),y:m.al.year})}));
  M.sort((x,y)=>(y.al.tracks.length>3)-(x.al.tracks.length>3)||y.hit.size-x.hit.size);
@@ -3766,7 +3872,7 @@ function renderDl(){ls.innerHTML='<div style="padding:16px 14px 0"><div style="d
 function dsug(){const q=DQ.trim(),el=$('dsg');if(!el)return;if(!q){el.innerHTML='<div style="color:var(--muted);font-size:13px;line-height:1.45;padding:8px 2px">Type a song to see if you already have it. Greek and English spellings both work.</div>';return}
  const k=skel(q),m=D.filter(d=>!d.rn||true).filter(d=>skel(baseT(d.t)).includes(k)||skel(d.t+' '+(d.a||'')).includes(k)).slice(0,40);
  el.innerHTML='<div style="color:var(--muted);font-size:12px;margin:0 2px 6px">'+(m.length?m.length+(m.length==1?' song':' songs')+' like this on your phone':'Nothing like this on your phone')+'</div>'+m.map(d=>'<div class="dr" data-ds="'+D.indexOf(d)+'" style="cursor:pointer">'+tl(0,d.p||d.ap)+'<div style="min-width:0;flex:1"><div class="t">'+esc(baseT(d.t)||d.t)+'</div><div class="s">'+esc(d.a||'')+'</div></div></div>').join('')}
-function dgoGo(){const q=DQ.trim();if(!q){toast('Type a song first');return}openGoogle(q)}
+function dgoGo(){const q=DQ.trim();if(!q){toast('Type a song first');return}pendAdd({title:q,artist:'',album:'',track:0,year:'',loose:1});openGoogle(q)}
 ls.addEventListener('input',e=>{if(e.target.id=='dq'){DQ=e.target.value;dsug()}});
 let HLI=-1;
 function hlClear(){if(HLI>=0){document.querySelectorAll('.sel[data-i="'+HLI+'"]').forEach(x=>x.classList.remove('sel'));HLI=-1}}
