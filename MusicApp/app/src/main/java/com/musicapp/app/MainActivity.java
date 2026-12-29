@@ -30,8 +30,11 @@ public class MainActivity extends ComponentActivity {
     private WebView web;
     private FrameLayout rootView;     // the main layout
     private FrameLayout siteBox;      // the in-app website window (null when closed)
-    private WebView siteWeb;
-    private String siteScript;        // typing script waiting for the page to load
+    private WebView siteWeb;          // the tab on screen
+    private final java.util.ArrayList<WebView> tabs = new java.util.ArrayList<>();   // forgotten when the window closes
+    private android.widget.LinearLayout tabStrip;
+    private FrameLayout tabPages;
+    private String siteUrl, siteStart;   // the first address and its typing script, used again by "+"
     private Bridge bridge;
     private boolean started = false;
     private ValueCallback<Uri[]> fileCb;
@@ -74,7 +77,8 @@ public class MainActivity extends ComponentActivity {
                 @Override public void handleOnBackPressed() {
                     // The back button never closes the app: it goes back one step or cancels what is open.
                     if (siteBox != null) {          // the website window is open: go back inside it, or close it
-                        if (siteWeb != null && siteWeb.canGoBack()) siteWeb.goBack(); else closeSite();
+                        if (siteWeb != null && siteWeb.canGoBack()) siteWeb.goBack();
+                        else if (tabs.size() > 1) closeTab(siteWeb); else closeSite();
                         return;
                     }
                     if (!started) return;
@@ -288,7 +292,8 @@ public class MainActivity extends ComponentActivity {
     // ------------------------------------------------------------------ website window (types a search for you)
     void openSite(final String url, final String script) {
         closeSite();
-        siteScript = script;
+        siteUrl = url;
+        siteStart = script;
         FrameLayout box = new FrameLayout(this);
         box.setBackgroundColor(0xFF151A23);
         android.widget.LinearLayout col = new android.widget.LinearLayout(this);
@@ -299,11 +304,31 @@ public class MainActivity extends ComponentActivity {
         close.setOnClickListener(v -> closeSite());
         col.addView(close, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
+        tabStrip = new android.widget.LinearLayout(this);
+        scroll.addView(tabStrip);
+        col.addView(scroll, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        tabPages = new FrameLayout(this);
+        col.addView(tabPages, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        box.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootView.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        siteBox = box;
+        WebView w = newTab(script);
+        showTab(w);
+        w.loadUrl(url);
+    }
+
+    /** One more tab (not shown yet). script: typed into the page after it first loads, or null. */
+    private WebView newTab(final String script) {
         WebView w = new WebView(this);
+        w.setTag(script);
         WebSettings ws = w.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
         ws.setLoadWithOverviewMode(true);
+        ws.setSupportMultipleWindows(true);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
         // NOTE: the Android bridge is NOT given to this window: other websites must not control the app.
@@ -315,31 +340,113 @@ public class MainActivity extends ComponentActivity {
                 return true;
             }
             @Override public void onPageFinished(WebView v, String u) {
-                String sc = siteScript;
+                Object sc = v.getTag();
                 if (sc != null) {                // run the typing script once, after the first page has loaded
-                    siteScript = null;
-                    v.evaluateJavascript(sc, null);
+                    v.setTag(null);
+                    v.evaluateJavascript((String) sc, null);
                 }
+                drawTabs();
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) LogFile.append(MainActivity.this, "Website error: " + e.getDescription() + " " + r.getUrl());
             }
         });
-        w.setWebChromeClient(new WebChromeClient());
-        col.addView(w, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        w.setWebChromeClient(new WebChromeClient() {
+            @Override public void onReceivedTitle(WebView v, String title) { drawTabs(); }
+            // a link or button that asks for a new window gets a new tab (only after a real tap)
+            @Override public boolean onCreateWindow(WebView v, boolean dialog, boolean userGesture, android.os.Message result) {
+                if (!userGesture || tabs.size() >= 8) return false;
+                WebView n = newTab(null);
+                ((WebView.WebViewTransport) result.obj).setWebView(n);
+                result.sendToTarget();
+                showTab(n);
+                return true;
+            }
+            @Override public void onCloseWindow(WebView v) { closeTab(v); }
+        });
+        // hold a link (or a picture that is a link) to open it in a new tab
+        w.setOnLongClickListener(v -> {
+            WebView.HitTestResult hit = w.getHitTestResult();
+            int type = hit.getType();
+            if (type != WebView.HitTestResult.SRC_ANCHOR_TYPE && type != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) return false;
+            android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper()) {
+                @Override public void handleMessage(android.os.Message m) {
+                    String u = m.getData().getString("url");
+                    if (siteBox == null || u == null || !(u.startsWith("http://") || u.startsWith("https://"))) return;
+                    if (tabs.size() >= 8) { toast("Close a tab first"); return; }
+                    newTab(null).loadUrl(u);
+                    drawTabs();
+                    toast("Opened in a new tab");
+                }
+            };
+            w.requestFocusNodeHref(h.obtainMessage());
+            return true;
+        });
+        w.setVisibility(android.view.View.GONE);
+        tabs.add(w);
+        tabPages.addView(w, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return w;
+    }
 
-        box.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        rootView.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        siteBox = box;
+    private void showTab(WebView w) {
         siteWeb = w;
-        w.loadUrl(url);
+        for (WebView t : tabs) t.setVisibility(t == w ? android.view.View.VISIBLE : android.view.View.GONE);
+        drawTabs();
+    }
+
+    private void closeTab(WebView w) {
+        int at = tabs.indexOf(w);
+        if (at < 0) return;
+        if (tabs.size() == 1) { closeSite(); return; }
+        tabs.remove(at);
+        tabPages.removeView(w);
+        w.destroy();
+        if (siteWeb == w) showTab(tabs.get(Math.max(0, at - 1))); else drawTabs();
+    }
+
+    /** The row of tabs: tap to switch, x to close, + for a fresh copy of the search. */
+    private void drawTabs() {
+        if (tabStrip == null) return;
+        tabStrip.removeAllViews();
+        for (int i = 0; i < tabs.size(); i++) {
+            final WebView t = tabs.get(i);
+            String title = t.getTitle();
+            if (title == null || title.isEmpty()) title = "Tab " + (i + 1);
+            if (title.length() > 16) title = title.substring(0, 15) + "\u2026";
+            tabButton(title, t == siteWeb, v -> showTab(t));
+            if (tabs.size() > 1) tabButton("\u2715", t == siteWeb, v -> closeTab(t));
+        }
+        tabButton("+", false, v -> {
+            if (tabs.size() >= 8) { toast("Close a tab first"); return; }
+            WebView n = newTab(siteStart);
+            showTab(n);
+            n.loadUrl(siteUrl);
+        });
+    }
+
+    private void tabButton(String text, boolean on, android.view.View.OnClickListener tap) {
+        android.widget.Button b = new android.widget.Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextColor(on ? 0xFF151A23 : 0xFFFFFFFF);
+        b.setBackgroundColor(on ? 0xFF6FA8E0 : 0xFF2A3142);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(32, 0, 32, 0);
+        b.setOnClickListener(tap);
+        android.widget.LinearLayout.LayoutParams p = new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(text.equals("\u2715") ? 0 : 8, 4, 0, 4);
+        tabStrip.addView(b, p);
     }
 
     void closeSite() {
         if (siteBox == null) return;
         try { rootView.removeView(siteBox); } catch (Throwable ignore) { }
-        try { if (siteWeb != null) { siteWeb.stopLoading(); siteWeb.destroy(); } } catch (Throwable ignore) { }
-        siteBox = null; siteWeb = null; siteScript = null;
+        for (WebView t : tabs) {
+            try { t.stopLoading(); tabPages.removeView(t); t.destroy(); } catch (Throwable ignore) { }
+        }
+        tabs.clear();
+        siteBox = null; siteWeb = null; tabStrip = null; tabPages = null;
     }
 
     private void toast(final String m) { runOnUiThread(() -> Toast.makeText(this, m, Toast.LENGTH_LONG).show()); }
