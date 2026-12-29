@@ -3531,7 +3531,7 @@ mn.onclick=e=>{const o=e.target.closest('.mi');if(!o)return;qoUntil=Date.now()+2
 const baseT=t=>{t=String(t||'');const i=t.lastIndexOf(' - ');return(i>0?t.slice(0,i):t).replace(/\(.*?\)|\[.*?\]/g,'').trim()};
 const _gl={α:'a',β:'v',γ:'g',δ:'d',ε:'e',ζ:'z',η:'i',θ:'th',ι:'i',κ:'k',λ:'l',μ:'m',ν:'n',ξ:'ks',ο:'o',π:'p',ρ:'r',σ:'s',ς:'s',τ:'t',υ:'y',φ:'f',χ:'h',ψ:'ps',ω:'o'};
 /* consonants only, so AUTOKINHTO / PROSEFHI / SPIRTO KE VENZINI meet their Greek titles */
-function glKey(t){return baseT(t).split(' - ')[0].normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().split(/[^a-zα-ω0-9]+/).filter(Boolean).map(w=>w.replace(/[α-ω]/g,c=>_gl[c]||c).replace(/ph/g,'f').replace(/[bfu]/g,'v').replace(/ch|x/g,'').replace(/c/g,'k').replace(/[aeiouyhv]/g,'')).join(' ')}
+function glKey(t){return baseT(t).split(' - ')[0].normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().split(/[^a-zα-ω0-9]+/).filter(Boolean).map(w=>w.replace(/[α-ω]/g,c=>_gl[c]||c).replace(/g(?=[eiy])/g,'').replace(/ph/g,'f').replace(/[bfu]/g,'v').replace(/ch|x/g,'').replace(/c/g,'k').replace(/[aeiouyhv]/g,'')).join(' ')}
 const sameGl=(a,b)=>/[α-ω]/i.test(a.normalize('NFD'))!=/[α-ω]/i.test(b.normalize('NFD'))&&glKey(a).replace(/ /g,'').length>=3&&glKey(a)==glKey(b);
 const sameT=(a,b)=>{if(sameGl(String(a),String(b)))return true;const x=skel(baseT(a)),y=skel(baseT(b));return !!x&&!!y&&(x==y||(x.length>=6&&y.length>=6&&(x.includes(y)||y.includes(x))))};
 const songsOf=n=>D.map((d,i)=>i).filter(i=>{const d=D[i];if(d.rn)return false;const k=skel(n),t=String(d.t||''),j=t.lastIndexOf(' - ');return skel(d.a||'')==k||(j>0&&t.slice(j+3).split(', ').some(x=>skel(x)==k))});
@@ -3642,6 +3642,17 @@ async function suggestions(){const L=D.filter(d=>!d.rn),S=[],K=x=>nz(x).replace(
  const nd=L.filter(d=>badY(d.y)&&!d.dm).length;if(nd)add('nodate','Add dates to '+many(nd,'without one'),()=>dateScan());
  A.map(a=>[a,songsOf(a).length]).filter(x=>x[1]>=5).sort((x,y)=>y[1]-x[1]).slice(0,5).forEach(([a])=>add('miss:'+K(a),'See which songs by '+a+' you are missing',()=>discStart(a)));
  const off=new Set(((await api('/api/sg',{}))||{}).off||[]);return S.filter(x=>!off.has(x.k))}
+/* looks up the albums of the artist's songs that have none. A song on several albums gets tabs in the preview */
+async function findAlbums(a){pop('<div style="color:var(--muted)">Looking for albums…</div>');const c=await discGet2(a,true);if(!c||!c.albums){pop('<div>Could not load the albums of '+esc(a)+'. Check the internet and try again.</div>'+okb());return}
+ const loose=songsOf(a).filter(i=>!D[i].rn&&!(D[i].al||'').trim()),O=[];
+ c.albums.forEach(al=>{const m=[];(al.tracks||[]).forEach((t,j)=>{const i=loose.find(i=>sameT(D[i].t,t.title)&&!m.some(x=>x.i===i));if(i!==undefined)m.push({i,n:t.n||j+1,y:al.year})});if(m.length)O.push({n:al.title,m,size:al.tracks.length})});
+ if(!O.length){pop('<div>No albums found for the songs without one.</div>'+okb());return}
+ O.sort((x,y)=>(y.size>3)-(x.size>3)||y.m.length-x.m.length||y.size-x.size);
+ pop('<div style="font-size:18px;font-weight:500">Albums found</div><div style="font-size:12px;color:var(--muted);margin:4px 0 10px">Tap one to check it, or add all.</div><div style="max-height:50vh;overflow-y:auto">'+O.map((o,k)=>'<button class="bt" data-fo="'+k+'" style="display:block;width:100%;padding:11px;margin-bottom:8px;text-align:left"><span class="t" style="white-space:normal">'+esc(o.n)+'</span><br><small>'+o.m.map(x=>esc(baseT(D[x.i].t))).join(', ')+'</small></button>').join('')+'</div><div style="display:flex;gap:10px;margin-top:10px"><button class="bc" id="fox" style="flex:1">Close</button><button class="bsv" id="foa" style="flex:1">Add all</button></div>',()=>{
+  $('fox').onclick=()=>{md.style.display='none'};
+  document.querySelectorAll('[data-fo]').forEach(b=>b.onclick=e=>{e.stopPropagation();md.style.display='none';const o=O[+b.dataset.fo];albAsk([o,...O.filter(p=>p!==o&&p.m.some(x=>o.m.some(y=>y.i===x.i)))])});
+  $('foa').onclick=async e=>{e.stopPropagation();const L=new Map();O.forEach(o=>o.m.forEach(x=>{const d=D[x.i];if(L.has(d))return;L.set(d,1);d.al=o.n;d.tr=String(x.n);if(x.y&&!d.y)d.y=x.y}));md.style.display='none';if(await persist([...L.keys()])){render();if(page)renderPage();toast(L.size+(L.size==1?' song':' songs')+' added to albums')}}})}
+document.addEventListener('click',e=>{if(e.target.closest('[data-fa]')&&page&&page.k=='ar')findAlbums(page.n)});
 /* full-screen preview of the album: added songs are highlighted, numbers and order can be changed, nothing is written until Save.
    When the same songs fit more than one album, the tabs at the top choose which one they go to */
 document.head.insertAdjacentHTML('beforeend','<style>.bsv{border:1.5px solid var(--accent)}#nsd{border-color:#ff5c5c}</style>');
@@ -3748,7 +3759,7 @@ async function artProgFill(){const e=$('aprog');if(!e||!page||page.k!='ar'||!pag
  const data=await discGet2(name,true);if(tok!==apTok||!page||page.k!='ar'||page.n!==name||!$('aprog')||!data||!data.albums)return;
  const keys=new Map(),add=t=>{const k=skel(baseT(t));if(k&&!keys.has(k))keys.set(k,t)};(data.albums||[]).forEach(a=>(a.tracks||[]).forEach(t=>add(t.title)));(data.singles||[]).forEach(x=>add(x.title));
  const own=songsOf(name).map(i=>skel(baseT(D[i].t)));let have=0;keys.forEach((v,k)=>{if(own.some(o=>keyEq(o,k)))have++});const tot=keys.size;if(!tot)return;const pc=Math.round(100*have/tot);
- $('aprog').innerHTML='<div style="height:7px;border-radius:4px;background:var(--border,#3a3f55);overflow:hidden"><div id="aprb" style="height:100%;width:0;background:#3ecf6e;border-radius:4px;transition:width .7s ease-out"></div></div><div style="font-size:12px;color:var(--muted);margin-top:6px">'+have+' of '+tot+' songs ('+pc+'%)</div>';requestAnimationFrame(()=>requestAnimationFrame(()=>{const b=$('aprb');if(b)b.style.width=pc+'%'}))}
+ $('aprog').innerHTML='<div style="height:7px;border-radius:4px;background:var(--border,#3a3f55);overflow:hidden"><div id="aprb" style="height:100%;width:0;background:#3ecf6e;border-radius:4px;transition:width .7s ease-out"></div></div><div style="font-size:12px;color:var(--muted);margin-top:6px">'+have+' of '+tot+' songs ('+pc+'%)</div><button class="bt" data-fa="1" style="width:100%;padding:11px;margin-top:10px">Find albums</button>';requestAnimationFrame(()=>requestAnimationFrame(()=>{const b=$('aprb');if(b)b.style.width=pc+'%'}))}
 /* a page or a list that is drawn again (skip, remove, a song found online, ...) stays where you were; it only goes back to the top when it is a different page, tab, search or sort */
 const rpg0=renderPage;let rpgPg=null,rpgKey=null;
 renderPage=function(){const pl=pg.querySelector('.pl,#pkl'),key=page?page.k+'|'+page.rt+'|'+(page.dtt||''):null,keep=page&&page===rpgPg&&key===rpgKey&&pl?pl.scrollTop:0;rpg0.apply(this,arguments);rpgPg=page;rpgKey=key;if(keep>0){const n=pg.querySelector('.pl,#pkl');if(n)n.scrollTop=keep}wsBar();artProgFill()};
