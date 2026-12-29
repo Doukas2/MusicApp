@@ -348,7 +348,20 @@ public class MainActivity extends ComponentActivity {
                 drawTabs();
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                if (r.isForMainFrame()) LogFile.append(MainActivity.this, "Website error: " + e.getDescription() + " " + r.getUrl());
+                if (!r.isForMainFrame()) return;
+                LogFile.append(MainActivity.this, "Website error: " + e.getDescription() + " " + r.getUrl());
+                int code = e.getErrorCode();
+                final Uri page = r.getUrl();
+                String sc = page.getScheme();
+                if ((code == ERROR_CONNECT || code == ERROR_HOST_LOOKUP) && ("http".equals(sc) || "https".equals(sc)) && !isFinishing()) {
+                    new android.app.AlertDialog.Builder(MainActivity.this)
+                        .setMessage("This page can't open inside the app. Open it in your browser?")
+                        .setPositiveButton("Open", (d, which) -> {
+                            try { startActivity(new Intent(Intent.ACTION_VIEW, page)); } catch (Throwable ignore) { toast("No browser found"); }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+                }
             }
         });
         w.setWebChromeClient(new WebChromeClient() {
