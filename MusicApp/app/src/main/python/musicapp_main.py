@@ -1915,26 +1915,117 @@ def online_cover(artist, album):
         except Exception: log_exc("cover download")
     return None
 
+def black_frame(lum, n):
+    """lum(x, y): brightness of an n x n copy of a picture. The box inside a thick black frame, or None.
+    The inner picture must have solid edges, so a dark cover with a small drawing on black is left alone."""
+    lit = [[lum(x, y) > 24 for x in range(n)] for y in range(n)]
+    xs = [x for x in range(n) if any(lit[y][x] for y in range(n))]
+    ys = [y for y in range(n) if any(lit[y])]
+    if not xs or not ys: return None
+    l, r, t, b = xs[0], xs[-1] + 1, ys[0], ys[-1] + 1
+    thick = n * 0.08
+    if not ((l >= thick and n - r >= thick) or (t >= thick and n - b >= thick)): return None
+    edges = [[lit[t][x] for x in range(l, r)], [lit[b - 1][x] for x in range(l, r)],
+             [lit[y][l] for y in range(t, b)], [lit[y][r - 1] for y in range(t, b)]]
+    if sum(sum(e) > len(e) * 0.6 for e in edges) < 3: return None
+    return l, t, r, b
+
+def pic_info(data, crop=False):
+    """(width, height, has a black frame, the picture without it). None when it cannot be read."""
+    n = 64
+    try:
+        try:
+            from java import jclass
+        except ImportError:          # on a computer
+            from PIL import Image
+            im = Image.open(io.BytesIO(data)).convert("RGB"); w, h = im.size
+            small = im.convert("L").resize((n, n))
+            box = black_frame(lambda x, y: small.getpixel((x, y)), n)
+            if box and crop:
+                out = io.BytesIO()
+                im.crop((box[0] * w // n, box[1] * h // n, box[2] * w // n, box[3] * h // n)).save(out, "PNG")
+                data = out.getvalue()
+            return w, h, bool(box), data
+        Factory, Bitmap = jclass("android.graphics.BitmapFactory"), jclass("android.graphics.Bitmap")
+        im = Factory.decodeByteArray(data, 0, len(data))
+        if im is None: return None
+        w, h = im.getWidth(), im.getHeight()
+        small = Bitmap.createScaledBitmap(im, n, n, True)
+        def lum(x, y):
+            c = small.getPixel(x, y)
+            return (((c >> 16) & 255) * 30 + ((c >> 8) & 255) * 59 + (c & 255) * 11) // 100
+        box = black_frame(lum, n)
+        if box and crop:
+            l, t = box[0] * w // n, box[1] * h // n
+            cut = Bitmap.createBitmap(im, l, t, box[2] * w // n - l, box[3] * h // n - t)
+            out = jclass("java.io.ByteArrayOutputStream")()
+            cut.compress(jclass("android.graphics.Bitmap$CompressFormat").PNG, 100, out)
+            data = bytes(out.toByteArray())
+        return w, h, bool(box), data
+    except Exception:
+        log_exc("picture check"); return None
+
+def framed(data):
+    info = pic_info(data) if data else None
+    return bool(info and info[2])
+
+def cover_files(artist, album):
+    name = re.sub(r'[\\/:*?"<>|]', "", ("%s - %s" % (artist, album)) if artist else album).strip()[:120]
+    return [p for p in (os.path.join(covers_dir(), name + e) for e in (".png", ".jpg")) if os.path.isfile(p)]
+
+def _bytes_of(p):
+    with open(p, "rb") as h: return h.read()
+
 def album_cover(artist, album, paths, fresh=()):
-    """Make sure a new album has a picture in the covers folder. The picture it already has is kept;
-    one is downloaded only when it has none. fresh: just downloaded songs, whose own thumbnail gives way."""
+    """One good picture for an album. A good picture that is already there always wins (on the songs, then in the
+    covers folder); one is downloaded only when there is none. A picture with a black frame does not count.
+    fresh: just downloaded songs, which take the album's picture."""
     if not album or album.lower() in ("unknown", "singles", "single"): return {"ok": 0}
     paths = [p for p in paths if os.path.isfile(p)]
-    data, have = None, cover_file(artist, album)
-    if have:
-        with open(have, "rb") as h: data = h.read()
-    if not data:
-        data = next((d for d in (get_art(p)[0] for p in paths if p not in fresh) if d), None)
+    art = {p: get_art(p)[0] for p in paths}
+    files = cover_files(artist, album)
+    data = next((d for p, d in art.items() if d and p not in fresh and not framed(d)), None)
+    if not data: data = next((d for d in map(_bytes_of, files) if not framed(d)), None)
     if not data: data = online_cover(artist, album)
-    if not data: data = next((d for d in (get_art(p)[0] for p in paths) if d), None)
+    if not data:     # a new song's own picture, when it is a clean square one
+        for p in fresh:
+            info = pic_info(art[p]) if art.get(p) else None
+            if info and not info[2] and abs(info[0] - info[1]) <= info[0] * 0.02: data = art[p]; break
+    if not data:     # nothing better anywhere: cut the frame off what there is
+        for d in [x for x in art.values() if x] + [_bytes_of(f) for f in files]:
+            info = pic_info(d, crop=True)
+            if info: data = info[3]; break
     if not data: return {"ok": 0}
     with LOCK:
+        try:
+            if not files or framed(_bytes_of(files[0])):
+                for f in files: os.remove(f)
+                name = re.sub(r'[\\/:*?"<>|]', "", ("%s - %s" % (artist, album)) if artist else album).strip()[:120]
+                os.makedirs(covers_dir(), exist_ok=True)
+                with open(os.path.join(covers_dir(), name + (".png" if data[:4] == b"\x89PNG" else ".jpg")), "wb") as h: h.write(data)
+        except Exception: log_exc("cover file")
         for p in paths:
             try:
-                if p in fresh or not get_art(p)[0]: set_cover(p, data)
-                else: dump_cover(p, data)
+                if p in fresh or not art[p] or framed(art[p]): set_cover(p, data)
             except Exception: log_exc("album cover")
     return {"ok": 1}
+
+def cover_fix():
+    """Repair albums whose picture has a black frame. Albums with good pictures are not touched."""
+    with LOCK: songs = scan()
+    albums, fixed = {}, 0
+    for x in songs:
+        al = str(x.get("album") or "").strip()
+        if al: albums.setdefault(al, []).append(x)
+    for al, L in albums.items():
+        try:
+            names = [str(x.get("albumartist") or x.get("artist") or "") for x in L]
+            artist = max(set(names), key=names.count)
+            paths = [x["path"] for x in L]
+            if any(framed(get_art(p)[0]) for p in paths) or any(framed(_bytes_of(f)) for f in cover_files(artist, al)):
+                fixed += album_cover(artist, al, paths)["ok"]
+        except Exception: log_exc("cover repair")
+    return {"ok": 1, "fixed": fixed}
 
 def set_cover(path, data):
     try: dump_cover(path, data)
@@ -3053,10 +3144,11 @@ class H(BaseHTTPRequestHandler):
             except Exception as e: self.send(err_obj(e, self.path))
             return
         ensure_dirs()
-        if self.path in ("/api/discog", "/api/discog_cached", "/api/watch", "/api/album_cover"):  # web work and file watching: separate from the main lock
+        if self.path in ("/api/discog", "/api/discog_cached", "/api/watch", "/api/album_cover", "/api/cover_fix"):  # web work and file watching: separate from the main lock
             try:
                 if self.path == "/api/watch":
                     with LOCK: self.send(watch(body.get("items") or []))
+                elif self.path == "/api/cover_fix": self.send(cover_fix())
                 elif self.path == "/api/album_cover": self.send(album_cover(body.get("artist", ""), body.get("album", ""), body.get("paths", []), set(body.get("fresh", []))))
                 else: self.send(discog(body.get("artist", ""), self.path == "/api/discog_cached"))
             except Exception as e: self.send(err_obj(e, self.path))
@@ -3682,6 +3774,8 @@ async function coverFor(L,fresh){const names=[...new Set(L.map(d=>d.al).filter(B
   const r=await api('/api/album_cover',{artist,album:al,paths:S.map(d=>d.p),fresh:fresh||[]});if(r&&r.ok)done++}
  if(done){artV=Date.now();if(!page){render()}else if(page.k=='al'||page.k=='ar')rp()}}
 setInterval(()=>{if(document.visibilityState==='visible')pendTick()},15000);
+/* once: replace album pictures that were saved with a black frame */
+setTimeout(async()=>{try{if(localStorage.getItem('coverfix1'))return;const r=await api('/api/cover_fix',{});if(!r||!r.ok)return;localStorage.setItem('coverfix1','1');if(r.fixed){artV=Date.now();await load();toast(r.fixed+(r.fixed==1?' album picture':' album pictures')+' repaired')}}catch(e){}},6000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pendTick()});
 
 /* ===== online album lists (remembered by the app) ===== */
