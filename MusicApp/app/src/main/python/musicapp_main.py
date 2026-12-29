@@ -3693,11 +3693,16 @@ md.addEventListener('click',e=>{if(e.target!==md)return;if(APPLYING&&md.classLis
 async function discStart(n){const tok=++srchTok;srch('Looking for albums by '+esc(n));let r=await api('/api/discog',{artist:n});if(r.error&&tok===srchTok)r=await api('/api/discog',{artist:n});if(tok!==srchTok)return;md.style.display='none';if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}DG[skel(n)]=r;go({k:'ms',artist:n,data:r,m:0,sel:new Set(),selA:new Set(),selMode:false})}
 
 /* ===== the albums of an artist: what you have (white), what is missing (grey) ===== */
+/* which of your songs is each track of an album: the same answer on every screen. A song fills one track only.
+   Songs already in the album go first (same name, then same track number, then a close name), then the rest. */
+function matchTracks(al,tracks,own){const res=tracks.map(()=>-1),used=new Set(),inAl=i=>!!(D[i].al||'').trim()&&skel(D[i].al)==skel(al),noAl=i=>/^(unknown)?$/i.test((D[i].al||'').trim()),
+ exact=(i,t)=>skel(baseT(D[i].t))==skel(baseT(t.title)),near=(i,t)=>sameT(D[i].t,t.title),free=own.slice().sort((a,b)=>noAl(b)-noAl(a)),mine=own.filter(inAl);
+ [[mine,exact],[mine,(i,t,j)=>+D[i].tr===+(t.n||j+1)],[mine,near],[free,exact],[free,near]].forEach(([L,ok])=>tracks.forEach((t,j)=>{if(res[j]>=0)return;const i=L.find(i=>!used.has(i)&&ok(i,t,j));if(i!==undefined){res[j]=i;used.add(i)}}));return res}
 const keyEq=(a,b)=>!!a&&!!b&&(a==b||(a.length>=6&&b.length>=6&&(a.includes(b)||b.includes(a))));
 const NOTE=ic('music-note',64,'#fbf7ff');
 const covU=a=>a.cover?a.cover:a.rgid?'https://coverartarchive.org/release-group/'+a.rgid+'/front-250':'';
-function msCalc(P){const own=songsOf(P.artist).filter(i=>!D[i].rn).map(i=>({i,k:skel(baseT(D[i].t))})),find=t=>{const k=skel(baseT(t));return own.find(o=>keyEq(o.k,k))};
- P.alb=P.data.albums.map(a=>{const rows=a.tracks.map(t=>{const o=find(t.title);let st='miss';if(o){const al=(D[o.i].al||'').trim();st=al&&skel(al)==skel(a.title)?'in':(!al||/^unknown$/i.test(al)?'free':'other')}else if(pendHas(t.title,P.artist))st='pend';return{t,o:o?o.i:-1,st}});return{a,rows,created:rows.some(r=>r.st=='in')}});
+function msCalc(P){const own=songsOf(P.artist).filter(i=>!D[i].rn).map(i=>({i,k:skel(baseT(D[i].t))})),find=t=>own.find(o=>sameT(D[o.i].t,t));
+ P.alb=P.data.albums.map(a=>{const M=matchTracks(a.title,a.tracks,own.map(o=>o.i)),rows=a.tracks.map((t,j)=>{const o=M[j]>=0?{i:M[j]}:null;let st='miss';if(o){const al=(D[o.i].al||'').trim();st=al&&skel(al)==skel(a.title)?'in':(!al||/^unknown$/i.test(al)?'free':'other')}else if(pendHas(t.title,P.artist))st='pend';return{t,o:o?o.i:-1,st}});return{a,rows,created:rows.some(r=>r.st=='in')}});
  P.sing=(P.data.singles||[]).map(s=>{const o=find(s.title);return{s,own:!!o,pend:!o&&pendHas(s.title,P.artist)}})}
 function msRowH(n,title,col,right,attr,sel){return'<div class="tk'+(sel?' sel':'')+'"'+(attr?attr+' style="cursor:pointer"':'')+'><div class="nm" style="color:'+col+'">'+(sel?'<span data-ln="'+esc(title)+'" style="display:inline-flex;padding:8px;margin:-8px;color:var(--accent)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg></span>':(n||''))+'</div><div style="flex:1;min-width:0"><div class="t" style="font-size:16px;color:'+col+'">'+esc(title)+'</div></div>'+(right?'<span style="color:var(--muted);display:flex;padding-right:10px">'+right+'</span>':'')+'</div>'}
 const msIco=(t,i,j,nm,sz)=>'<span data-m="'+t+':'+i+':'+j+'" style="display:flex;padding:12px;margin:-12px;cursor:pointer">'+ic(nm,sz)+'</span>';
@@ -3732,7 +3737,7 @@ async function retag(X,n){const r=X.rows[n],d=D[r.o];if(!d)return;d.al=X.a.title
 
 /* ===== inside an album: the plus with the missing songs, and the update button ===== */
 function albPlusHtml(){const o=page.plus;return'<div style="display:flex;align-items:center;margin:36px 6px 10px"><div style="flex:1;border-top:1.5px solid var(--divider)"></div><div id="albplus" role="button" aria-label="'+(o?'Hide missing songs':'Show missing songs')+'" style="margin:0 10px;cursor:pointer;display:flex"><span style="display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;background:var(--minus)">'+ic(o?'minus':'plus',20,'var(--background)')+'</span></div><div style="flex:1;border-top:1.5px solid var(--divider)"></div></div>'+(o?albMissHtml():'')}
-function albMissHtml(){const ol=page.po,own=songsOf(page.pa).filter(i=>!D[i].rn),miss=ol.tracks.filter(t=>!own.some(i=>sameT(D[i].t,t.title))&&!pendHas(t.title,page.pa));const S=page.ms||new Set();return miss.length?miss.map(t=>msRowH(t.n,t.title,'var(--not-downloaded)',ic('cloud',24),' data-m2="'+t.n+'"',S.has(t.n))).join('')+(S.size?'<button class="bsv" data-dl="1" style="width:100%;margin-top:10px">Download selected ('+S.size+')</button>':''):'<div style="color:var(--muted);font-size:13px;padding:6px 14px">Nothing else is missing from this album.</div>'}
+function albMissHtml(){const ol=page.po,own=songsOf(page.pa).filter(i=>!D[i].rn),M=matchTracks(page.n,ol.tracks,own),miss=ol.tracks.filter((t,j)=>M[j]<0&&!pendHas(t.title,page.pa));const S=page.ms||new Set();return miss.length?miss.map(t=>msRowH(t.n,t.title,'var(--not-downloaded)',ic('cloud',24),' data-m2="'+t.n+'"',S.has(t.n))).join('')+(S.size?'<button class="bsv" data-dl="1" style="width:100%;margin-top:10px">Download selected ('+S.size+')</button>':''):'<div style="color:var(--muted);font-size:13px;padding:6px 14px">Nothing else is missing from this album.</div>'}
 async function albPlus(){if(page.plus){page.plus=false;rp();return}
  const cnt={};D.forEach(d=>{if(!d.rn&&d.al===page.n)cnt[d.a]=(cnt[d.a]||0)+1});const art=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a])[0]||'';if(!art){toast('This album has no artist');return}
  let r=await discGet(art,false);if(!r||!r.albums){const tk=++srchTok;srch('Looking for '+esc(page.n));r=await discGet2(art,true);if(tk!==srchTok)return;md.style.display='none'}
@@ -3747,7 +3752,8 @@ let warmAB=false;
 async function warmAlbums(){if(warmAB)return;warmAB=true;try{const seen=new Set();for(const a of albs()){const L=D.filter(d=>!d.rn&&d.al===a.n),cnt={};L.forEach(d=>{cnt[d.a]=(cnt[d.a]||0)+1});const art=Object.keys(cnt).sort((x,y)=>cnt[y]-cnt[x])[0];if(!art||seen.has(skel(art)))continue;seen.add(skel(art));await discGet2(art,true)}}catch(e){}warmAB=false;refreshView()}
 async function albFind(artist,album){const x=await api('/api/album_find',{artist,album});return x&&x.tracks?x:null}
 /* share of an artist's known songs that are on the phone (only for artists already looked up online) */
-function pctOf(a){const c=DG[skel(a)];if(!c||!c.albums)return'';if(PCT.has(a))return PCT.get(a);const T=new Map();c.albums.forEach(x=>(x.tracks||[]).forEach(t=>T.set(skel(t.title),t.title)));if(!T.size)return'';const own=songsOf(a).map(i=>D[i]);const have=[...T.values()].filter(t=>own.some(d=>sameT(d.t,t))).length;const v=' | '+Math.round(100*have/T.size)+'%';PCT.set(a,v);return v}
+function ownedKeys(data,own){const S=new Set();(data.albums||[]).forEach(a=>{const T=a.tracks||[];matchTracks(a.title,T,own).forEach((i,j)=>{if(i>=0)S.add(skel(baseT(T[j].title)))})});return S}
+function pctOf(a){const c=DG[skel(a)];if(!c||!c.albums)return'';if(PCT.has(a))return PCT.get(a);const T=new Map();c.albums.forEach(x=>(x.tracks||[]).forEach(t=>T.set(skel(t.title),t.title)));if(!T.size)return'';const own=songsOf(a).map(i=>D[i]);const got=ownedKeys(c,songsOf(a)),have=[...T.values()].filter(t=>got.has(skel(baseT(t)))||own.some(d=>sameT(d.t,t))).length;const v=' | '+Math.round(100*have/T.size)+'%';PCT.set(a,v);return v}
 let pctDone=0;async function warmPct(){if(pctDone)return;pctDone=1;for(const a of artists())await discGet2(a.t,false);if(tab==1)render()}
 /* suggestions: tap one to see it done, then Confirm or Cancel; hold one to select and remove for good */
 async function suggestions(){const L=D.filter(d=>!d.rn),S=[],K=x=>nz(x).replace(/[^\p{L}\p{N}]/gu,''),A=artists().map(x=>x.t).filter(x=>x!=='Unknown'),used=new Set();
@@ -3823,15 +3829,14 @@ let lpT=null,lpHit=false;const lpStop=()=>clearTimeout(lpT);
 document.addEventListener('pointerdown',e=>{lpHit=false;const c=e.target.closest('[data-m2]');if(!c||!page||page.k!='al'||e.target.closest('[data-ln]'))return;lpT=setTimeout(()=>{lpHit=true;const n=+c.dataset.m2,S=page.ms||(page.ms=new Set());S.has(n)?S.delete(n):S.add(n);rp()},450)},true);
 ['pointerup','pointercancel','scroll','touchmove'].forEach(n=>document.addEventListener(n,lpStop,true));
 document.addEventListener('click',e=>{const stop=()=>{e.preventDefault();e.stopPropagation()},ln=e.target.closest('[data-ln]');
- if(ln){stop();linkPick(ln.dataset.ln,page.k=='al'?page.pa:page.n,page.k=='al'?page.n:'');return}
+ if(ln){stop();linkPick(ln.dataset.ln,page.k=='al'?page.pa:page.k=='ms'?page.artist:page.n,page.k=='al'?page.n:'');return}
  if(!page||page.k!='al')return;const c=e.target.closest('[data-m2]'),dl=e.target.closest('[data-dl]');
  if(c&&(lpHit||(page.ms&&page.ms.size))){stop();if(!lpHit){const n=+c.dataset.m2;page.ms.has(n)?page.ms.delete(n):page.ms.add(n);rp()}lpHit=false;return}
  if(dl){stop();const L=page.po.tracks.filter(t=>page.ms.has(t.n));L.forEach(t=>pendAdd({title:t.title,artist:page.pa,album:page.n,track:t.n,year:page.po.year}));page.ms.clear();if(L[0])openGoogle(L[0].title+' '+page.pa);rp()}},true);
 /* pick which of your songs a missing track really is */
-function linkPick(title,artist,here){const v=document.createElement('div');v.style.cssText='position:fixed;inset:0;z-index:55;overflow-y:auto;padding:48px 14px 20px;background:var(--background)';document.body.appendChild(v);
- const row=(k,t,c)=>'<div data-k="'+k+'" class="t '+c+'" style="padding:13px 6px;white-space:normal">'+esc(t)+'</div>',head=b=>'<button class="bt" data-b="1" style="padding:8px 18px">'+b+'</button><div style="font-size:13px;color:var(--muted);margin:10px 6px">Link a song to “'+esc(title)+'”</div>';
- const artistList=()=>{const A=artists().map(x=>x.t);v.innerHTML=head('Cancel')+A.map((a,k)=>row(k,a,'f-artist')).join('');v.querySelector('[data-b]').onclick=()=>v.remove();v.querySelectorAll('[data-k]').forEach(el=>el.onclick=()=>songs(A[+el.dataset.k]))};
- const songs=a=>{const L=songsOf(a).map(i=>D[i]).filter(d=>!d.rn);v.innerHTML=head('‹ Artists')+'<div class="f-artist" style="font-size:24px;margin:6px">'+esc(a)+'</div>'+L.map((d,k)=>row(k,d.t,'')).join('');v.scrollTop=0;v.querySelector('[data-b]').onclick=artistList;
+function linkPick(title,artist,here){if(!artist)return;const v=document.createElement('div');v.id='lkv';v.style.cssText='position:fixed;inset:0;z-index:55;display:flex;flex-direction:column;background:var(--background)';document.body.appendChild(v);
+ const row=(k,t)=>'<div data-k="'+k+'" class="t" style="padding:13px 10px;white-space:normal">'+esc(t)+'</div>';
+ const songs=a=>{const L=songsOf(a).map(i=>D[i]).filter(d=>!d.rn).sort((x,y)=>x.t.localeCompare(y.t));v.innerHTML='<div class="hd ov"><div class="bk" role="button" aria-label="Back">'+ic('go-back',28)+'</div></div><div class="pl ov" style="overflow-y:auto;padding-left:10px;padding-right:10px"><div class="pt" style="padding:0 10px 14px">'+esc(a)+'</div>'+L.map((d,k)=>row(k,d.t)).join('')+'<div style="height:60px"></div></div>';v.querySelector('.bk').onclick=()=>v.remove();
   v.querySelectorAll('[data-k]').forEach(el=>el.onclick=()=>{const d=L[+el.dataset.k];pop('<div style="font-size:16px;line-height:1.5">Link <b>'+esc(d.t)+'</b> to <b>'+esc(title)+'</b>?</div><div style="display:flex;gap:10px;margin-top:14px"><button class="bc" id="lkx" style="flex:1">Cancel</button><button class="bsv" id="lko" style="flex:1">Confirm</button></div>',()=>{md.style.zIndex=70;$('lkx').onclick=()=>{md.style.display='none'};$('lko').onclick=async()=>{md.style.display='none';v.remove();const x=await api('/api/links',{title:nz(d.t),track:skel(baseT(title))});LINKS=x.links||LINKS;PCT.clear();
     const c=await discGet2(artist,true),opts=[];((c&&c.albums)||[]).forEach(al=>al.tracks.forEach((t,j)=>{if(skel(baseT(t.title))==skel(baseT(title))&&!opts.some(o=>o.al===al.title))opts.push({al:al.title,tr:String(t.n||j+1),y:al.year})}));
     if(here)opts.sort((p,q)=>(skel(q.al)==skel(here))-(skel(p.al)==skel(here)));render();if(page)renderPage();if(opts.length)albPreview([{d,k:0,opts}]);else toast('Linked')}})})};
@@ -3932,7 +3937,7 @@ let apTok=0;
 async function artProgFill(){const e=$('aprog');if(!e||!page||page.k!='ar'||!page.n||page.n==='Unknown')return;const name=page.n,tok=++apTok;
  const data=await discGet2(name,true);if(tok!==apTok||!page||page.k!='ar'||page.n!==name||!$('aprog')||!data||!data.albums)return;
  const keys=new Map(),add=t=>{const k=skel(baseT(t));if(k&&!keys.has(k))keys.set(k,t)};(data.albums||[]).forEach(a=>(a.tracks||[]).forEach(t=>add(t.title)));(data.singles||[]).forEach(x=>add(x.title));
- const own=songsOf(name).map(i=>skel(baseT(D[i].t)));let have=0;keys.forEach((v,k)=>{if(own.some(o=>keyEq(o,k)))have++});const tot=keys.size;if(!tot)return;const pc=Math.round(100*have/tot);
+ const own=songsOf(name),got=ownedKeys(data,own);let have=0;keys.forEach((v,k)=>{if(got.has(k)||own.some(i=>sameT(D[i].t,v)))have++});const tot=keys.size;if(!tot)return;const pc=Math.round(100*have/tot);
  $('aprog').innerHTML='<div style="height:7px;border-radius:4px;background:var(--border,#3a3f55);overflow:hidden"><div id="aprb" style="height:100%;width:0;background:#3ecf6e;border-radius:4px;transition:width .7s ease-out"></div></div><div style="font-size:12px;color:var(--muted);margin-top:6px">'+have+' of '+tot+' songs ('+pc+'%)</div><button class="bt" data-fa="1" style="width:100%;padding:11px;margin-top:10px">Find albums</button>';requestAnimationFrame(()=>requestAnimationFrame(()=>{const b=$('aprb');if(b)b.style.width=pc+'%'}))}
 /* a page or a list that is drawn again (skip, remove, a song found online, ...) stays where you were; it only goes back to the top when it is a different page, tab, search or sort */
 const rpg0=renderPage;let rpgPg=null,rpgKey=null;
@@ -4564,6 +4569,7 @@ window.androidBack=function(){try{
  if($('fp').style.display=='flex'){$('fp').style.display='none';return true}
  const dlg=x=>{if(x.style.display!='flex')return false;const bs=[...x.querySelectorAll('button')],c=bs.find(b=>/^cancel$/i.test(b.textContent.trim()))||bs.find(b=>/^(ok|close)$/i.test(b.textContent.trim()));if(c)c.click();return true};
  if(dlg($('md2'))||dlg(md))return true;
+ if($('lkv')){$('lkv').remove();return true}
  if(mn.style.display=='block'){mn.style.display='none';return true}
  const ae=document.activeElement;if(ae&&ae.isContentEditable){ae.blur();return true}
  if(open()){closeP();return true}
