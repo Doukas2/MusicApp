@@ -253,19 +253,39 @@ public class MainActivity extends ComponentActivity {
                 return true;
             }
         });
-        web.setDownloadListener((url, ua, cd, mime, len) -> new Thread(() -> {
+        web.setDownloadListener((url, ua, cd, mime, len) -> downloadFile(url, ua, cd, mime));
+    }
+
+    /** Fetch a WebView download, preserving the browser user-agent and site cookies. */
+    private void downloadFile(final String url, final String userAgent, final String contentDisposition, final String mimeType) {
+        new Thread(() -> {
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setInstanceFollowRedirects(true);
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(60000);
+                if (userAgent != null && !userAgent.isEmpty()) c.setRequestProperty("User-Agent", userAgent);
                 String ck = CookieManager.getInstance().getCookie(url);
                 if (ck != null) c.setRequestProperty("Cookie", ck);
-                String name = URLUtil.guessFileName(url, cd, mime);
-                try (InputStream in = c.getInputStream()) { saveStream(name, mime == null ? "application/octet-stream" : mime, in); }
+                c.connect();
+                int status = c.getResponseCode();
+                if (status < 200 || status >= 300) throw new IOException("HTTP " + status);
+                String cd = c.getHeaderField("Content-Disposition");
+                if (cd == null) cd = contentDisposition;
+                String mime = c.getContentType();
+                if (mime == null || mime.isEmpty()) mime = mimeType;
+                String name = URLUtil.guessFileName(c.getURL().toString(), cd, mime);
+                try (InputStream in = c.getInputStream()) {
+                    saveStream(name, mime == null ? "application/octet-stream" : mime, in);
+                } finally {
+                    c.disconnect();
+                }
                 toast("Saved to your Downloads folder: " + name);
             } catch (Throwable t) {
                 LogFile.append(this, "download: " + LogFile.stack(t));
                 toast("Download failed: " + t.getMessage());
             }
-        }).start());
+        }, "website-download").start();
     }
 
     private void saveStream(String name, String mime, InputStream in) throws Exception {
@@ -329,7 +349,6 @@ public class MainActivity extends ComponentActivity {
         ws.setDomStorageEnabled(true);
         ws.setLoadWithOverviewMode(true);
         ws.setSupportMultipleWindows(true);
-        ws.setJavaScriptCanOpenWindowsAutomatically(true);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
         // NOTE: the Android bridge is NOT given to this window: other websites must not control the app.
@@ -350,38 +369,29 @@ public class MainActivity extends ComponentActivity {
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (!r.isForMainFrame()) return;
-                LogFile.append(MainActivity.this,
-                        "Website main-frame error: code=" + e.getErrorCode()
-                        + ", description=" + e.getDescription()
-                        + ", url=" + r.getUrl());
-                // Keep the user inside the app. Do not launch an external browser.
-            }
-
-            @Override public void onReceivedHttpError(WebView v, WebResourceRequest r, WebResourceResponse response) {
-                if (r.isForMainFrame()) {
-                    LogFile.append(MainActivity.this,
-                            "Website HTTP error: status=" + response.getStatusCode()
-                            + ", reason=" + response.getReasonPhrase()
-                            + ", url=" + r.getUrl());
+                LogFile.append(MainActivity.this, "Website error: " + e.getDescription() + " " + r.getUrl());
+                int code = e.getErrorCode();
+                final Uri page = r.getUrl();
+                String sc = page.getScheme();
+                if ((code == ERROR_CONNECT || code == ERROR_HOST_LOOKUP) && ("http".equals(sc) || "https".equals(sc)) && !isFinishing()) {
+                    new android.app.AlertDialog.Builder(MainActivity.this)
+                        .setMessage("This page can't open inside the app. Open it in your browser?")
+                        .setPositiveButton("Open", (d, which) -> {
+                            try { startActivity(new Intent(Intent.ACTION_VIEW, page)); } catch (Throwable ignore) { toast("No browser found"); }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
                 }
             }
         });
+        // Download links must be handled in these website tabs too. The main app
+        // WebView has its own listener, but popup/new tabs are separate WebViews.
+        w.setDownloadListener((url, ua, cd, mime, len) -> downloadFile(url, ua, cd, mime));
         w.setWebChromeClient(new WebChromeClient() {
             @Override public void onReceivedTitle(WebView v, String title) { drawTabs(); }
             // a link or button that asks for a new window gets a new tab (only after a real tap)
             @Override public boolean onCreateWindow(WebView v, boolean dialog, boolean userGesture, android.os.Message result) {
-                // Some sites create their redirect window asynchronously after a tap,
-                // so WebView may report userGesture=false even though the user initiated it.
-                // Keep a hard tab limit to prevent unbounded popup creation.
-                if (tabs.size() >= 8) {
-                    LogFile.append(MainActivity.this, "Website popup blocked: tab limit reached");
-                    return false;
-                }
-
-                LogFile.append(MainActivity.this,
-                        "Website popup requested: userGesture=" + userGesture
-                        + ", dialog=" + dialog);
-
+                if (!userGesture || tabs.size() >= 8) return false;
                 WebView n = newTab(null);
                 ((WebView.WebViewTransport) result.obj).setWebView(n);
                 result.sendToTarget();
