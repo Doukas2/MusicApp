@@ -217,6 +217,7 @@ public class MainActivity extends ComponentActivity {
         s.setDomStorageEnabled(true);
         CookieManager.getInstance().setAcceptCookie(true);
         web.addJavascriptInterface(new Js(), "Android");
+        if (android.os.Build.VERSION.SDK_INT >= 26) web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
 
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
