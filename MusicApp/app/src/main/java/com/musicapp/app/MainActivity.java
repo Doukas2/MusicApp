@@ -329,6 +329,7 @@ public class MainActivity extends ComponentActivity {
         ws.setDomStorageEnabled(true);
         ws.setLoadWithOverviewMode(true);
         ws.setSupportMultipleWindows(true);
+        ws.setJavaScriptCanOpenWindowsAutomatically(true);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
         // NOTE: the Android bridge is NOT given to this window: other websites must not control the app.
@@ -349,18 +350,19 @@ public class MainActivity extends ComponentActivity {
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (!r.isForMainFrame()) return;
-                LogFile.append(MainActivity.this, "Website error: " + e.getDescription() + " " + r.getUrl());
-                int code = e.getErrorCode();
-                final Uri page = r.getUrl();
-                String sc = page.getScheme();
-                if ((code == ERROR_CONNECT || code == ERROR_HOST_LOOKUP) && ("http".equals(sc) || "https".equals(sc)) && !isFinishing()) {
-                    new android.app.AlertDialog.Builder(MainActivity.this)
-                        .setMessage("This page can't open inside the app. Open it in your browser?")
-                        .setPositiveButton("Open", (d, which) -> {
-                            try { startActivity(new Intent(Intent.ACTION_VIEW, page)); } catch (Throwable ignore) { toast("No browser found"); }
-                        })
-                        .setNegativeButton("Cancel", null)
-                        .show();
+                LogFile.append(MainActivity.this,
+                        "Website main-frame error: code=" + e.getErrorCode()
+                        + ", description=" + e.getDescription()
+                        + ", url=" + r.getUrl());
+                // Keep the user inside the app. Do not launch an external browser.
+            }
+
+            @Override public void onReceivedHttpError(WebView v, WebResourceRequest r, WebResourceResponse response) {
+                if (r.isForMainFrame()) {
+                    LogFile.append(MainActivity.this,
+                            "Website HTTP error: status=" + response.getStatusCode()
+                            + ", reason=" + response.getReasonPhrase()
+                            + ", url=" + r.getUrl());
                 }
             }
         });
@@ -368,7 +370,18 @@ public class MainActivity extends ComponentActivity {
             @Override public void onReceivedTitle(WebView v, String title) { drawTabs(); }
             // a link or button that asks for a new window gets a new tab (only after a real tap)
             @Override public boolean onCreateWindow(WebView v, boolean dialog, boolean userGesture, android.os.Message result) {
-                if (!userGesture || tabs.size() >= 8) return false;
+                // Some sites create their redirect window asynchronously after a tap,
+                // so WebView may report userGesture=false even though the user initiated it.
+                // Keep a hard tab limit to prevent unbounded popup creation.
+                if (tabs.size() >= 8) {
+                    LogFile.append(MainActivity.this, "Website popup blocked: tab limit reached");
+                    return false;
+                }
+
+                LogFile.append(MainActivity.this,
+                        "Website popup requested: userGesture=" + userGesture
+                        + ", dialog=" + dialog);
+
                 WebView n = newTab(null);
                 ((WebView.WebViewTransport) result.obj).setWebView(n);
                 result.sendToTarget();
