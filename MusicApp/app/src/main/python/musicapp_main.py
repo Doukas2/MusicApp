@@ -1880,7 +1880,14 @@ def dump_cover(path, data):
             except Exception: pass
         ext = ".png" if png[:4] == b"\x89PNG" else ".jpg"
         out = os.path.join(d, name + ext)
-        if not os.path.exists(out): open(out, "wb").write(png)
+        if not os.path.exists(out):
+            with open(out, "wb") as f:
+                f.write(png)
+        # A normal filesystem write does not always notify Android's media index.
+        # Ask MediaScanner to publish the image so Gallery apps can discover it.
+        if BRIDGE is not None:
+            try: BRIDGE.scanMedia(os.path.abspath(out), "image/png" if ext == ".png" else "image/jpeg")
+            except Exception: log_exc("cover media scan")
     except Exception: log_exc("cover copy")
 
 def cover_file(artist, album):
