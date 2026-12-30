@@ -47,8 +47,7 @@ public class Bridge {
         act.runOnUiThread(() -> {
             try {
                 act.askNotifyOnce();
-                Intent i = new Intent(act, KeepAliveService.class).putExtra("label", label);
-                if (android.os.Build.VERSION.SDK_INT >= 26) act.startForegroundService(i); else act.startService(i);
+                KeepAliveService.jobStart(act, label);
             } catch (Throwable t) { LogFile.append(act, "jobStart: " + LogFile.stack(t)); }
         });
     }
@@ -57,7 +56,7 @@ public class Bridge {
     public void jobEnd(final String title, final String text) {
         act.runOnUiThread(() -> {
             try {
-                act.stopService(new Intent(act, KeepAliveService.class));
+                KeepAliveService.jobEnd(act);
                 if (title != null && !title.isEmpty() && !MainActivity.visible) {
                     KeepAliveService.channels(act);
                     NotificationManager nm = (NotificationManager) act.getSystemService(Context.NOTIFICATION_SERVICE);

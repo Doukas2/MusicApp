@@ -17,6 +17,41 @@ public class KeepAliveService extends Service {
     static final String CH_WORK = "retag_work", CH_DONE = "retag_done";
     private PowerManager.WakeLock wl;
 
+    private static String job;
+    private static boolean started;
+
+    static void jobStart(Context c, String label) { job = label; if (!MainActivity.visible) show(c); }
+
+    static void jobEnd(Context c) { job = null; hide(c); }
+
+    /** Leaving the app: put up the progress notification if something is running. */
+    static void show(Context c) {
+        if (job == null) return;
+        try {
+            Intent i = new Intent(c, KeepAliveService.class).putExtra("label", job);
+            if (started) { ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).notify(4711, progress(c, job)); return; }
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+            started = true;
+        } catch (Throwable t) { LogFile.append(c, "keep-alive show: " + LogFile.stack(t)); }
+    }
+
+    /** Back in the app: every notification goes away. */
+    static void hide(Context c) {
+        try {
+            if (started) { c.startService(new Intent(c, KeepAliveService.class).setAction("stop")); started = false; }
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            nm.cancel(4712);
+        } catch (Throwable t) { LogFile.append(c, "keep-alive hide: " + LogFile.stack(t)); }
+    }
+
+    static Notification progress(Context c, String label) {
+        channels(c);
+        Notification.Builder b = builder(c, CH_WORK).setContentTitle("Re-tag").setContentText(label).setOngoing(true).setOnlyAlertOnce(true)
+                .setProgress(100, percent(label), percent(label) < 0);
+        if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        return b.build();
+    }
+
     static void channels(Context c) {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -44,9 +79,8 @@ public class KeepAliveService extends Service {
     @Override public int onStartCommand(Intent i, int flags, int startId) {
         String label = i != null && i.getStringExtra("label") != null ? i.getStringExtra("label") : "Working";
         try {
-            channels(this);
-            Notification n = builder(this, CH_WORK).setContentTitle("Re-tag").setContentText(label).setOngoing(true).setOnlyAlertOnce(true)
-                .setProgress(100, percent(label), percent(label) < 0).build();
+            if (i != null && "stop".equals(i.getAction())) { stopForeground(true); stopSelf(); return START_NOT_STICKY; }
+            Notification n = progress(this, label);
             if (Build.VERSION.SDK_INT >= 29) startForeground(4711, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
             else startForeground(4711, n);
             if (wl == null) {
