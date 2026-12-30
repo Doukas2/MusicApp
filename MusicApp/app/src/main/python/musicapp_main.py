@@ -3621,10 +3621,41 @@ pg.addEventListener('keydown',e=>{if(e.key=='Enter'&&e.target.dataset&&e.target.
 let lp=null,dr=null,ps2=[0,0];
 pg.addEventListener('pointerdown',e=>{const r=e.target.closest('.er');if(r&&!e.target.isContentEditable){ps2=[e.clientX,e.clientY];lp=setTimeout(()=>{dmv=0;dr=r;r.style.outline='1.5px solid var(--outline)';r.style.background='var(--panel)'},450)}
 const q2=e.target.closest('.r[data-i]');if(q2&&page&&page.k=='rn'){pp=[e.clientX,e.clientY];plt=setTimeout(()=>{plt=null;plong=1;if(open()){discard();pn.style.display='none'}const k=+q2.dataset.i,off=ps.has(k);off?ps.delete(k):ps.add(k);rp();dsPage(ps,'.r[data-i]',x=>+x.dataset.i,k,off)},350)}});
-pg.addEventListener('pointermove',e=>{if(dr){if(Math.hypot(e.clientX-ps2[0],e.clientY-ps2[1])>10)dmv=1;const rw=$('rows'),nx=[...rw.children].filter(x=>x!==dr).find(x=>{const b=x.getBoundingClientRect();return e.clientY<b.top+b.height/2});rw.insertBefore(dr,nx||null)}else{if(lp&&Math.hypot(e.clientX-ps2[0],e.clientY-ps2[1])>8){clearTimeout(lp);lp=null}if(plt&&Math.hypot(e.clientX-pp[0],e.clientY-pp[1])>8){clearTimeout(plt);plt=null}}});
+pg.addEventListener('pointermove',e=>{if(lp&&Math.hypot(e.clientX-ps2[0],e.clientY-ps2[1])>8){clearTimeout(lp);lp=null}if(plt&&Math.hypot(e.clientX-pp[0],e.clientY-pp[1])>8){clearTimeout(plt);plt=null}});
 const endD=()=>{clearTimeout(lp);lp=null;clearTimeout(plt);plt=null;if(dr){if(page&&page.k=='ped'&&!dmv){const kk=+dr.dataset.k;dr.style.outline='';dr.style.background='';dr=null;plTogD(kk);noC=1;setTimeout(()=>noC=0,300);rp();return}const o=[...$('rows').children].map(x=>+x.dataset.k);page.rows.sort((a,b)=>o.indexOf(a.k)-o.indexOf(b.k));page.rows.forEach((r,p)=>{if(!r.typed)r.num=String(p+1)});dr=null;noC=1;setTimeout(()=>noC=0,300);rp()}};
 pg.addEventListener('pointerup',endD);pg.addEventListener('pointercancel',endD);
-pg.addEventListener('touchmove',e=>{if(dr)e.preventDefault()},{passive:false});
+/* reorder by holding a row: follows the finger, scrolls near the edges, and drops the moment the finger lifts */
+let dgY=0,dgY0=0,dgRaf=0,dgLast=0,dgCarry=0;
+function dgPlace(){const rw=$('rows');if(!dr||!rw||dr.parentNode!==rw)return;const o=[...rw.children].filter(x=>x!==dr);let n=o.findIndex(x=>{const b=x.getBoundingClientRect();return dgY<b.top+b.height/2});if(n<0)n=o.length;
+ /* the other rows move around the held one, so the touched element never leaves the page */
+ const prev=[...rw.children].indexOf(dr);if(prev===n)return;o.slice(0,n).forEach(x=>rw.insertBefore(x,dr));dr.after(...o.slice(n))}
+function dgTick(t){if(!dr){dgRaf=0;return}dgRaf=requestAnimationFrame(dgTick);const dt=Math.min(t-(dgLast||t),50)/1000;dgLast=t;const c=dr.closest('.pl');if(!c)return;const r=c.getBoundingClientRect(),top=Math.max(r.top,0),bot=Math.min(r.bottom,innerHeight),E=120;
+ let d=0;if(dgY>bot-E&&dgY>dgY0+10)d=Math.min((dgY-(bot-E))/E,1);else if(dgY<top+E&&dgY<dgY0-10)d=-Math.min((top+E-dgY)/E,1);
+ if(!d){dgCarry=0;return}dgCarry+=Math.sign(d)*(90+1210*d*d)*dt;const st=Math.trunc(dgCarry);if(st){dgCarry-=st;c.scrollTop+=st;dgPlace()}}
+pg.addEventListener('touchstart',e=>{if(dr){endD();return}const t=e.target;if(!t.closest('.er'))return;dgY=dgY0=e.touches[0].clientY;
+ const mv=ev=>{const y=ev.touches[0].clientY;dgY=y;if(!dr)return;if(ev.cancelable)ev.preventDefault();if(Math.abs(y-dgY0)>10)dmv=1;dgPlace();if(!dgRaf){dgLast=0;dgCarry=0;dgRaf=requestAnimationFrame(dgTick)}};
+ const up=()=>{t.removeEventListener('touchmove',mv);t.removeEventListener('touchend',up);t.removeEventListener('touchcancel',up);endD()};
+ t.addEventListener('touchmove',mv,{passive:false});t.addEventListener('touchend',up);t.addEventListener('touchcancel',up)},{passive:true});
+/* hold and slide to select, in the lists that did not have it yet (song / album / artist / playlist picker, merge, trash, duplicates) */
+let gt=null,g0=[0,0];
+const G_SEL='[data-p],[data-pall],[data-pkar],[data-pkpl],[data-mg],[data-tr],[data-gs]';
+function gKind(el){const d=el.dataset,dec=decodeURIComponent,ids=x=>x.split(',').filter(Boolean).map(Number);
+ const k=['p','pall','pkar','pkpl','mg','tr','gs'].find(n=>d[n]!==undefined);if(!k)return null;
+ if(k=='mg'&&(page.mode=='miss'||page.mode=='auto'))return null;if(k=='p'&&page.mode=='simseed')return null;
+ const key=e=>e.dataset[k];
+ const has=v=>k=='p'?page.sel.has(+v):k=='pall'?allSel(ids(v)):k=='pkar'?allSel(arIds(dec(v))):k=='pkpl'?page.selP.has(dec(v)):k=='gs'?page.sel.has(+v):page.sel.has(dec(v));
+ const flip=v=>{if(k=='p')togSel(page.sel,+v,'s:'+v);else if(k=='pall')togAll(ids(v));else if(k=='pkar')togAll(arIds(dec(v)));else if(k=='pkpl')togSel(page.selP,dec(v),'p:'+dec(v));else{const x=k=='gs'?+v:dec(v);page.sel.has(x)?page.sel.delete(x):page.sel.add(x)}};
+ return{sel:'[data-'+k+']',key,has,flip,pk:k=='p'||k=='pall'||k=='pkar'||k=='pkpl'}}
+function gScroll(){let e=$('pkl');while(e&&e!==pg){if(e.scrollHeight>e.clientHeight+2&&/auto|scroll/.test(getComputedStyle(e).overflowY))return e;e=e.parentElement}return pg.querySelector('.pl')||pg}
+pg.addEventListener('pointerdown',e=>{const el=e.target.closest(G_SEL);if(!el||!page||!page.sel)return;const K=gKind(el);if(!K)return;clearTimeout(gt);g0=[e.clientX,e.clientY];
+ gt=setTimeout(()=>{gt=null;plong=1;const v=K.key(el),off=K.has(v);let dirty=true;
+  const draw=()=>{if(!dirty)return;dirty=false;if(K.pk)page.open?fillDetail():fillPk();else rp()};
+  const box=()=>gScroll();
+  K.flip(v);draw();
+  const set={has:K.has,add:x=>{K.flip(x);dirty=true},delete:x=>{K.flip(x);dirty=true},[Symbol.iterator]:function*(){const c=box();if(c)for(const r of c.querySelectorAll(K.sel))if(K.has(K.key(r)))yield K.key(r)}};
+  DS.start({off,box,sel:K.sel,key:K.key,anchor:v,set,draw:()=>{},count:draw,done:draw})},350)});
+pg.addEventListener('pointermove',e=>{if(gt&&Math.hypot(e.clientX-g0[0],e.clientY-g0[1])>8){clearTimeout(gt);gt=null}});
+['pointerup','pointercancel','touchend','touchcancel'].forEach(n=>document.addEventListener(n,()=>{clearTimeout(gt);gt=null;setTimeout(()=>{plong=0},150)},true));
 let pqT=null;pg.oninput=e=>{if(e.target.id=='pq'){page.q=e.target.value;clearTimeout(pqT);pqT=setTimeout(fillPk,120)}};
 let alt=null,ap0=[0,0];
 pg.addEventListener('pointerdown',e=>{const t=e.target.closest('.tk[data-i]');if(!t||!page||(page.k!='al'&&page.k!='pl'))return;ap0=[e.clientX,e.clientY];alt=setTimeout(()=>{alt=null;plong=1;if(open()){discard();pn.style.display='none'}const k=+t.dataset.i,off=asel.has(k);off?asel.delete(k):asel.add(k);mb.style.display='flex';fabU();rp();dsPage(asel,'.tk[data-i]',x=>+x.dataset.i,k,off)},350)});
@@ -3856,8 +3887,12 @@ async function suggestions(){const L=D.filter(d=>!d.rn),S=[],K=x=>nz(x).replace(
  G.filter(g=>g.length>1).forEach(g=>{const N=g.map(x=>x.a);add('merge:'+g.map(x=>x.k).sort().join('+'),'Merge artists: '+N.join(' / '),()=>{go({k:'mg',mode:'merge',sel:new Set(N)});mergeNext()})});
  const O=[],AL=albs(),C=await Promise.all(AL.map(al=>albCand(al.n,false)));
  AL.forEach((al,i)=>{if(C[i].length)O.push({k:'album:'+K(al.n),n:al.n,t:'Add '+many(C[i].length,'to the album "'+al.n+'"'),m:C[i]})});
- const has=new Set(AL.map(x=>skel(x.n)));
- for(const a of A){const r=DG[skel(a)];if(!r||!r.albums)continue;const free=songsOf(a).filter(i=>!D[i].al);r.albums.forEach(al=>{if(has.has(skel(al.title)))return;const m=[];al.tracks.forEach((t,j)=>{const i=free.find(i=>sameT(D[i].t,t.title));if(i!==undefined)m.push({i,n:t.n||j+1,y:al.year})});if(m.length>=3){has.add(skel(al.title));O.push({k:'new:'+K(al.title),n:al.title,t:'Create the album "'+al.title+'" with '+many(m.length,'by '+a),m})}})}
+ /* albums to create: 4+ tracks and at least 35% of them on the phone without an album; shown like Auto create */
+ const has=new Set(AL.map(x=>skel(x.n))),gone0=new Set(((await api('/api/sg',{}))||{}).off||[]);
+ for(const a of A){const r=await discGet2(a,false);if(!r||!r.albums)continue;const free=songsOf(a).filter(i=>!D[i].rn&&/^(unknown)?$/i.test((D[i].al||'').trim()));if(!free.length)continue;
+  const found=r.albums.filter(al=>{const n=(al.tracks||[]).length;if(n<4||has.has(skel(al.title))||gone0.has('new:'+K(al.title)))return false;return matchTracks(al.title,al.tracks,free).filter(i=>i>=0).length>=.35*n});
+  if(!found.length)continue;found.forEach(al=>has.add(skel(al.title)));
+  add('new:'+K(a)+':'+found.map(al=>K(al.title)).sort().join('+'),found.length==1?'Create the album "'+found[0].title+'" by '+a:'Create '+found.length+' albums by '+a,()=>albShow(a,found))}
  const M=AL.map(al=>({n:al.n,L:D.map((d,i)=>i).filter(i=>!D[i].rn&&D[i].al===al.n)})).sort((x,y)=>y.L.length-x.L.length),gone=new Set();
  M.forEach((big,i)=>M.slice(i+1).forEach(sm=>{if(gone.has(sm.n)||gone.has(big.n))return;const same=sm.L.filter(j=>big.L.some(q=>K(baseT(D[q].t))==K(baseT(D[j].t)))).length;if(!(keyEq(skel(big.n),skel(sm.n))||(same&&same==sm.L.length&&D[sm.L[0]].a===D[big.L[0]].a)))return;gone.add(sm.n);
   O.push({k:'join:'+K(sm.n)+'>'+K(big.n),n:big.n,t:'Move the album "'+sm.n+'" into "'+big.n+'"',m:sm.L.map((j,x)=>({i:j,n:big.L.length+x+1}))})}));
@@ -3869,15 +3904,12 @@ async function suggestions(){const L=D.filter(d=>!d.rn),S=[],K=x=>nz(x).replace(
  A.map(a=>[a,songsOf(a).length]).filter(x=>x[1]>=5).sort((x,y)=>y[1]-x[1]).slice(0,5).forEach(([a])=>add('miss:'+K(a),'See which songs by '+a+' you are missing',()=>discStart(a)));
  const off=new Set(((await api('/api/sg',{}))||{}).off||[]);return S.filter(x=>!off.has(x.k))}
 /* looks up the albums of the artist's songs that have none. A song on several albums gets tabs in the preview */
+/* the Auto create layout, showing only the albums that are passed in */
+function albShow(artist,albums){go({k:'ms',artist,data:{albums,singles:[]},m:0,sel:new Set(),selA:new Set(),selMode:false})}
 async function findAlbums(a){pop('<div style="color:var(--muted)">Looking for albums…</div>');const c=await discGet2(a,true);if(!c||!c.albums){pop('<div>Could not load the albums of '+esc(a)+'. Check the internet and try again.</div>'+okb());return}
- const loose=songsOf(a).filter(i=>!D[i].rn&&!(D[i].al||'').trim()),O=[];
- c.albums.forEach(al=>{const m=[];(al.tracks||[]).forEach((t,j)=>{const i=loose.find(i=>sameT(D[i].t,t.title)&&!m.some(x=>x.i===i));if(i!==undefined)m.push({i,n:t.n||j+1,y:al.year})});if(m.length)O.push({n:al.title,m,size:al.tracks.length})});
- if(!O.length){pop('<div>No albums found for the songs without one.</div>'+okb());return}
- O.sort((x,y)=>(y.size>3)-(x.size>3)||y.m.length-x.m.length||y.size-x.size);
- pop('<div style="font-size:18px;font-weight:500">Albums found</div><div style="font-size:12px;color:var(--muted);margin:4px 0 10px">Tap one to check it, or add all.</div><div style="max-height:50vh;overflow-y:auto">'+O.map((o,k)=>'<button class="bt" data-fo="'+k+'" style="display:block;width:100%;padding:11px;margin-bottom:8px;text-align:left"><span class="t" style="white-space:normal">'+esc(o.n)+'</span><br><small>'+o.m.map(x=>esc(baseT(D[x.i].t))).join(', ')+'</small></button>').join('')+'</div><div style="display:flex;gap:10px;margin-top:10px"><button class="bc" id="fox" style="flex:1">Close</button><button class="bsv" id="foa" style="flex:1">Add all</button></div>',()=>{
-  $('fox').onclick=()=>{md.style.display='none'};
-  document.querySelectorAll('[data-fo]').forEach(b=>b.onclick=e=>{e.stopPropagation();md.style.display='none';const o=O[+b.dataset.fo];albAsk([o,...O.filter(p=>p!==o&&p.m.some(x=>o.m.some(y=>y.i===x.i)))])});
-  $('foa').onclick=e=>{e.stopPropagation();const L=new Map();O.forEach(o=>o.m.forEach(x=>{const d=D[x.i];if(!L.has(d))L.set(d,{d,k:0,opts:[]});L.get(d).opts.push({al:o.n,tr:String(x.n),y:x.y})}));md.style.display='none';albPreview([...L.values()])}})}
+ const loose=songsOf(a).filter(i=>!D[i].rn&&/^(unknown)?$/i.test((D[i].al||'').trim())),found=c.albums.filter(al=>matchTracks(al.title,al.tracks||[],loose).some(i=>i>=0));
+ if(!found.length){pop('<div>No albums found for the songs without one.</div>'+okb());return}
+ md.style.display='none';albShow(a,found)}
 document.addEventListener('click',e=>{if(e.target.closest('[data-fa]')&&page&&page.k=='ar')findAlbums(page.n)});
 /* full-screen preview of the album: added songs are highlighted, numbers and order can be changed, nothing is written until Save.
    When the same songs fit more than one album, the tabs at the top choose which one they go to */
