@@ -26,8 +26,14 @@ public class KeepAliveService extends Service {
         nm.createNotificationChannel(w); nm.createNotificationChannel(d);
     }
 
+    static int percent(String s) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)%").matcher(s);
+        return m.find() ? Integer.parseInt(m.group(1)) : -1;
+    }
+
     static Notification.Builder builder(Context c, String ch) {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, ch) : new Notification.Builder(c);
+        b.setContentIntent(android.app.PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), android.app.PendingIntent.FLAG_IMMUTABLE));
         PendingIntent pi = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return b.setSmallIcon(android.R.drawable.stat_notify_sync).setContentIntent(pi);
@@ -39,7 +45,8 @@ public class KeepAliveService extends Service {
         String label = i != null && i.getStringExtra("label") != null ? i.getStringExtra("label") : "Working";
         try {
             channels(this);
-            Notification n = builder(this, CH_WORK).setContentTitle("Re-tag").setContentText(label).setOngoing(true).build();
+            Notification n = builder(this, CH_WORK).setContentTitle("Re-tag").setContentText(label).setOngoing(true).setOnlyAlertOnce(true)
+                .setProgress(100, percent(label), percent(label) < 0).build();
             if (Build.VERSION.SDK_INT >= 29) startForeground(4711, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
             else startForeground(4711, n);
             if (wl == null) {
