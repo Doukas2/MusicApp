@@ -2634,6 +2634,9 @@ def pl_api_save(b):
             if songs != l["songs"] or name != l["name"]:
                 if l.get("file"): l["dirty"] = True
             l["name"], l["songs"] = name, songs
+        if b.get("photo") is not None:
+            if b["photo"]: l["photo"] = str(b["photo"])
+            else: l.pop("photo", None)
         pl_store()
         res = {"ok": 1, "name": name}
         try: res["file"] = pl_api_write(name).get("file")
@@ -3595,6 +3598,10 @@ function cvTap(e){e.stopPropagation();const t=x=>e.target.closest('['+x+']');let
 function cvView(x){openP(D.indexOf(x.d));pn.querySelectorAll('.v,#rnT,#pimg').forEach(v=>{v.removeAttribute('contenteditable');v.style.pointerEvents='none'});$('pimg').innerHTML='<img src="'+esc(x.u)+'">'}
 async function cvApply(){const L=CV.L.slice(),tk=++srchTok;cvClose();let ok=0;for(let j=0;j<L.length&&tk===srchTok;j++){pop('<div style="font-size:18px">Adding covers</div><div style="margin:18px 0 6px;font-size:13px;color:var(--muted)">'+Math.round(100*j/L.length)+'%</div><div style="font-size:13px;color:var(--muted)">Tap outside this box to stop.</div>');srchOn=true;try{const r=await api('/api/cover',{path:L[j].d.p,url:L[j].u});if(r.ok)ok++}catch(e){}}
  srchOn=false;md.style.display='none';artV=Date.now();await load();if(page)rp();toast(ok+(ok==1?' cover added':' covers added'))}
+/* playlist photo: tap the cover, in the playlist or while creating it */
+const small=u=>new Promise(r=>{if(!u)return r('');const m=new Image();m.onload=()=>{const c=document.createElement('canvas'),k=Math.min(1,600/Math.max(m.width,m.height));c.width=Math.round(m.width*k);c.height=Math.round(m.height*k);c.getContext('2d').drawImage(m,0,0,c.width,c.height);r(c.toDataURL('image/jpeg',.85))};m.onerror=()=>r(u);m.src=u});
+document.addEventListener('click',e=>{if(!e.target.closest('.cv')||!page||(page.k!='pl'&&page.k!='ped')||asel.size||plong)return;e.stopPropagation();e.preventDefault();const P=page;
+ askPhoto(async u=>{const photo=await small(u);if(P.k=='ped')P.photo=photo;else{const l=plFind(P.n);if(!l)return;const r=await api('/api/pl_save',{orig:l.name,name:l.name,songs:l.songs,photo});if(r.error){toast(r.error);return}await plLoad();render()}if(page===P)rp()})},true);
 /* tap any song photo to change it */
 let askT=0;
 let askEl=null;document.addEventListener('pointerdown',e=>{const x=e.target.closest('#pimg,.cv,#be_img');if(x)askEl=x},true);
@@ -3723,18 +3730,22 @@ let lp=null,dr=null,ps2=[0,0];
 pg.addEventListener('pointerdown',e=>{const r=e.target.closest('.er');if(r&&!e.target.isContentEditable){ps2=[e.clientX,e.clientY];lp=setTimeout(()=>{dmv=0;dr=r;r.style.outline='1.5px solid var(--outline)';r.style.background='var(--panel)'},450)}
 const q2=e.target.closest('.r[data-i]');if(q2&&page&&page.k=='rn'){pp=[e.clientX,e.clientY];plt=setTimeout(()=>{plt=null;plong=1;if(open()){discard();pn.style.display='none'}const k=+q2.dataset.i,off=ps.has(k);off?ps.delete(k):ps.add(k);rp();dsPage(ps,'.r[data-i]',x=>+x.dataset.i,k,off)},350)}});
 pg.addEventListener('pointermove',e=>{if(lp&&Math.hypot(e.clientX-ps2[0],e.clientY-ps2[1])>8){clearTimeout(lp);lp=null}if(plt&&Math.hypot(e.clientX-pp[0],e.clientY-pp[1])>8){clearTimeout(plt);plt=null}});
-const endD=()=>{clearTimeout(lp);lp=null;clearTimeout(plt);plt=null;if(dr){if(page&&page.k=='ped'&&!dmv){const kk=+dr.dataset.k;dr.style.outline='';dr.style.background='';dr=null;plTogD(kk);noC=1;setTimeout(()=>noC=0,300);rp();return}const o=[...$('rows').children].map(x=>+x.dataset.k);page.rows.sort((a,b)=>o.indexOf(a.k)-o.indexOf(b.k));page.rows.forEach((r,p)=>{if(!r.typed)r.num=String(p+1)});dr=null;noC=1;setTimeout(()=>noC=0,300);rp()}};
+const endD=()=>{clearTimeout(lp);lp=null;clearTimeout(plt);plt=null;if(dr){if(page&&page.k=='ped'&&!dmv){const kk=+dr.dataset.k;dr.style.outline='';dr.style.background='';dr=null;plTogD(kk);noC=1;setTimeout(()=>noC=0,300);rp();return}dr.style.transform='';const o=[...$('rows').children].map(x=>+x.dataset.k);page.rows.sort((a,b)=>o.indexOf(a.k)-o.indexOf(b.k));page.rows.forEach((r,p)=>{if(!r.typed)r.num=String(p+1)});dr=null;noC=1;setTimeout(()=>noC=0,300);rp()}};
 pg.addEventListener('pointerup',endD);pg.addEventListener('pointercancel',endD);
 /* reorder by holding a row: follows the finger, scrolls near the edges, and drops the moment the finger lifts */
 let dgY=0,dgY0=0,dgRaf=0,dgLast=0,dgCarry=0;
 function dgPlace(){const rw=$('rows');if(!dr||!rw||dr.parentNode!==rw)return;const o=[...rw.children].filter(x=>x!==dr);let n=o.findIndex(x=>{const b=x.getBoundingClientRect();return dgY<b.top+b.height/2});if(n<0)n=o.length;
  /* the other rows move around the held one, so the touched element never leaves the page */
- const prev=[...rw.children].indexOf(dr);if(prev===n)return;o.slice(0,n).forEach(x=>rw.insertBefore(x,dr));dr.after(...o.slice(n))}
-function dgTick(t){if(!dr){dgRaf=0;return}dgRaf=requestAnimationFrame(dgTick);const dt=Math.min(t-(dgLast||t),50)/1000;dgLast=t;const c=dr.closest('.pl');if(!c)return;const r=c.getBoundingClientRect(),top=Math.max(r.top,0),bot=Math.min(r.bottom,innerHeight),E=120;
+ if([...rw.children].indexOf(dr)!==n){o.slice(0,n).forEach(x=>rw.insertBefore(x,dr));dr.after(...o.slice(n));
+  if(dmv){const row=x=>page.rows.find(r=>r.k==+x.dataset.k),held=row(dr);if(held)held.typed=0;[...rw.children].forEach((x,j)=>{const r=row(x),el=x.querySelector('.nm');if(r&&!r.typed&&el)el.textContent=String(j+1)})}}
+ /* follow the finger */
+ dr.style.transform='';const b=dr.getBoundingClientRect();if(dmv){dr.style.position='relative';dr.style.zIndex=3;dr.style.transform='translateY('+(dgY-(b.top+b.height/2))+'px)'}}
+function dgTick(t){if(!dr){dgRaf=0;return}dgRaf=requestAnimationFrame(dgTick);const dt=Math.min(t-(dgLast||t),50)/1000;dgLast=t;const c=dr.closest('.pl');if(!c)return;c.style.overflowAnchor='none';
+ const r=c.getBoundingClientRect();let top=Math.max(r.top,0),bot=Math.min(r.bottom,innerHeight);[mb,$('pk'),$('eb')].forEach(x=>{if(x&&x.offsetHeight){const q=x.getBoundingClientRect();if(q.top>r.top&&q.top<bot)bot=q.top}});const E=120,SLOW=90,FAST=900;
  let d=0;if(dgY>bot-E&&dgY>dgY0+10)d=Math.min((dgY-(bot-E))/E,1);else if(dgY<top+E&&dgY<dgY0-10)d=-Math.min((top+E-dgY)/E,1);
- if(!d){dgCarry=0;return}dgCarry+=Math.sign(d)*(90+1210*d*d)*dt;const st=Math.trunc(dgCarry);if(st){dgCarry-=st;c.scrollTop+=st;dgPlace()}}
+ if(!d){dgCarry=0;return}dgCarry+=Math.sign(d)*(SLOW+(FAST-SLOW)*d*d)*dt;const st=Math.trunc(dgCarry);if(st){dgCarry-=st;c.scrollTop+=st;dgPlace()}}
 pg.addEventListener('touchstart',e=>{if(dr){endD();return}const t=e.target;if(!t.closest('.er'))return;dgY=dgY0=e.touches[0].clientY;
- const mv=ev=>{const y=ev.touches[0].clientY;dgY=y;if(!dr)return;if(ev.cancelable)ev.preventDefault();if(Math.abs(y-dgY0)>10)dmv=1;dgPlace();if(!dgRaf){dgLast=0;dgCarry=0;dgRaf=requestAnimationFrame(dgTick)}};
+ const mv=ev=>{const y=ev.touches[0].clientY;dgY=y;if(!dr)return;if(ev.cancelable)ev.preventDefault();if(Math.abs(y-dgY0)>10)dmv=1;const c=dr.closest('.pl');if(c)c.style.overflowAnchor='none';dgPlace();if(!dgRaf){dgLast=0;dgCarry=0;dgRaf=requestAnimationFrame(dgTick)}};
  const up=()=>{t.removeEventListener('touchmove',mv);t.removeEventListener('touchend',up);t.removeEventListener('touchcancel',up);endD()};
  t.addEventListener('touchmove',mv,{passive:false});t.addEventListener('touchend',up);t.addEventListener('touchcancel',up)},{passive:true});
 /* hold and slide to select, in the lists that did not have it yet (song / album / artist / playlist picker, merge, trash, duplicates) */
@@ -4587,7 +4598,7 @@ const plFind=n=>PL.find(x=>x.name===n);
 const entIdx=e=>{if(!e||e[0]=='?')return -1;const i=pmap().get(e);return i===undefined?-1:i};
 const entName=e=>stem(String(e||'').replace(/^\?/,'').split('/').pop());
 const plIds=p=>p.songs.map(entIdx).filter(i=>i>=0);
-const plCover=p=>{const i=plIds(p)[0];return i===undefined?'':(D[i].p||'')};
+const plCover=p=>{if(p.photo)return p.photo;const i=plIds(p)[0];return i===undefined?'':(D[i].p||'')};
 const lastArtist=t=>{const i=String(t).lastIndexOf(' - ');return i>0?String(t).slice(i+3).split(', ')[0].trim():''};
 const simpleHd=(bk,t)=>'<div class="hd">'+bk+'<div class="pt">'+t+'</div></div>'+SR(page.q,'pq')+'<div class="srt"><button id="psb">'+ic('sort',16)+'<span id="psl">'+NM[page.m]+'</span></button><span style="margin-left:auto" id="pc2"></span></div><div class="pl" id="pkl" style="padding:0 10px"></div>';
 function fillSimple(){const l=$('pkl'),st=l.scrollTop,k=page.k;let a,cnt;
@@ -4599,7 +4610,7 @@ function plRows(){return PL.map(p=>{const n=p.songs.length;return{t:p.name,p:plC
 const togSel=(set,key,tok)=>{if(set.has(key)){set.delete(key);page.ord=page.ord.filter(x=>x!==tok)}else{set.add(key);page.ord.push(tok)}};
 const plRenum=p=>p.rows.forEach((r,i)=>{if(!r.typed)r.num=String(i+1)});
 const plTogD=k=>{const s=page.dsel;s.has(k)?s.delete(k):s.add(k)};
-const plCoverRows=p=>{const r=p.rows.find(x=>x.i>=0);return r?(D[r.i].p||''):''};
+const plCoverRows=p=>{if(p.photo)return p.photo;const r=p.rows.find(x=>x.i>=0);return r?(D[r.i].p||''):''};
 function plSyncRows(){if(page&&page.k=='ped')page.rows.forEach(r=>{if(r.i>=0&&!r.edited)r.t=D[r.i].t})}
 
 /* ---- loading and syncing with the playlists folder ---- */
@@ -4646,15 +4657,15 @@ function plExpand(ord){const out=[],seen=new Set(),add=i=>{if(i>=0&&!seen.has(i)
   else if(k=='r')all.filter(i=>artistNames(D[i]).some(x=>x[0]===skel(v))).sort((x,y)=>(D[x].al||'').localeCompare(D[y].al||'')||byTr(x,y)).forEach(add);
   else if(k=='p'){const p=plFind(v);if(p)plIds(p).forEach(add)}});return out}
 function plRowsFor(p){return p.songs.map((e,pos)=>{const i=entIdx(e);return i>=0?Object.assign(mk(i,String(pos+1)),{ent:e}):{k:++kid,i:-1,ent:e,t:entName(e),num:String(pos+1),typed:0}})}
-function openPlEd(n){const p=plFind(n);if(!p)return;go({k:'ped',isNew:0,orig:n,name:n,dsel:new Set(),tags:{},rows:plRowsFor(p)})}
+function openPlEd(n){const p=plFind(n);if(!p)return;go({k:'ped',isNew:0,orig:n,name:n,photo:p.photo||'',dsel:new Set(),tags:{},rows:plRowsFor(p)})}
 function openNewPl(name,ids,x){go(Object.assign({k:'ped',isNew:1,orig:null,name,dsel:new Set(),tags:{},rows:ids.map((i,p)=>mk(i,String(p+1)))},x||{}))}
 async function savePlEd(){const p=page,name=(p.name||'').trim();
  if(!name){toast('Give the playlist a name');return}
  if(PL.some(x=>x.name.toLowerCase()==name.toLowerCase()&&x.name!==p.orig)){toast('A playlist with that name already exists');return}
  const L=[];p.rows.forEach(r=>{if(r.i>=0&&r.edited&&r.t!==D[r.i].t){const d=D[r.i];d.t=r.t;const a=lastArtist(r.t);if(a)d.a=a;L.push(d)}});
  if(L.length&&!await persist(L))return;
- const songs=p.rows.map(r=>r.i>=0?D[r.i].p:r.ent),old=p.isNew?null:plFind(p.orig),changed=!old||old.name!==name||JSON.stringify(old.songs)!==JSON.stringify(songs);
- const r=await api('/api/pl_save',{orig:p.isNew?null:p.orig,name,songs});
+ const songs=p.rows.map(r=>r.i>=0?D[r.i].p:r.ent),old=p.isNew?null:plFind(p.orig),changed=!old||old.name!==name||(old.photo||'')!==(p.photo||'')||JSON.stringify(old.songs)!==JSON.stringify(songs);
+ const r=await api('/api/pl_save',{orig:p.isNew?null:p.orig,name,songs,photo:p.photo||''});
  if(r.gone){await plLoad();pop('<div>This playlist was deleted in Samsung Music, so these changes can\'t be saved.</div>'+okb());page=null;renderPage();setTab(4);render();return}
  if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return}
  await plLoad();toast(r.file_error?'Saved, but the playlist file could not be written':'Playlist saved');
