@@ -14,7 +14,7 @@ import android.os.PowerManager;
 
 /** Keeps the app alive (with a small notification) while it is renaming or searching, even when you are in another app. */
 public class KeepAliveService extends Service {
-    static final String CH_WORK = "retag_work", CH_DONE = "retag_done";
+    static final String CH_WORK = "retag_work2", CH_DONE = "retag_done";
     private PowerManager.WakeLock wl;
 
     private static String job;
@@ -55,7 +55,9 @@ public class KeepAliveService extends Service {
     static void channels(Context c) {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
-        NotificationChannel w = new NotificationChannel(CH_WORK, "Working", NotificationManager.IMPORTANCE_LOW);
+        NotificationChannel w = new NotificationChannel(CH_WORK, "Working", NotificationManager.IMPORTANCE_DEFAULT);
+        w.setSound(null, null); w.enableVibration(false);
+        nm.deleteNotificationChannel("retag_work");
         w.setShowBadge(false);
         NotificationChannel d = new NotificationChannel(CH_DONE, "Finished", NotificationManager.IMPORTANCE_DEFAULT);
         nm.createNotificationChannel(w); nm.createNotificationChannel(d);
