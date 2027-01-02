@@ -2487,8 +2487,23 @@ def pl_load():
     for l in PL["lists"]:
         l.setdefault("songs", []); l.setdefault("file", None); l.setdefault("mt", 0); l.setdefault("dirty", False)
 
+def pl_put(l):
+    ensure_dirs(); d = pl_dir(); os.makedirs(d, exist_ok=True)
+    old = l.get("file")
+    fn = old if old and os.path.splitext(old)[0] == l["name"] else pl_fname(l["name"])
+    path = os.path.join(d, fn)
+    with open(path, "w", encoding="utf-8", newline="\n") as f: f.write(m3u_text(l["songs"]))
+    if old and old != fn:
+        try: os.remove(os.path.join(d, old))
+        except Exception: pass
+    l["file"], l["mt"], l["dirty"] = fn, os.path.getmtime(path), False
+
 def pl_store():
     ensure_dirs()
+    for l in PL["lists"]:
+        if l.get("dirty") or not l.get("file"):
+            try: pl_put(l)
+            except Exception: log_exc("playlist write")
     tmp = PL_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f: json.dump(PL, f, ensure_ascii=False)
     os.replace(tmp, PL_FILE)
@@ -2709,17 +2724,9 @@ def pl_api_write(name):
     with PL_LOCK:
         l = pl_find(name)
         if not l: return {"gone": 1}
-        ensure_dirs(); d = pl_dir(); os.makedirs(d, exist_ok=True)
-        old = l.get("file")
-        fn = old if old and os.path.splitext(old)[0] == l["name"] else pl_fname(l["name"])
-        path = os.path.join(d, fn)
-        with open(path, "w", encoding="utf-8", newline="\n") as f: f.write(m3u_text(l["songs"]))
-        if old and old != fn:
-            try: os.remove(os.path.join(d, old))
-            except Exception: pass
-        l["file"], l["mt"], l["dirty"] = fn, os.path.getmtime(path), False
+        pl_put(l)
         pl_store()
-        return {"ok": 1, "file": fn}
+        return {"ok": 1, "file": l.get("file")}
 
 def pl_export_bytes(names):
     with PL_LOCK:
@@ -3557,11 +3564,11 @@ const FM={MP3:'audio/mpeg',M4A:'audio/mp4',FLAC:'audio/flac',WAV:'audio/wav',OGG
 /* the second word of each line is the icon file (in MusicApp/app/icons) that menu item uses; capitals, - and _ do not matter */
 const OPT=[["Quick rename","Rename"],["Add new artist","Add_new_artist"],["Add songs to artist","Add_songs_to_artist"],["Add entire albums to artist","view-list-as-albums"],["Create new album","Add_album"],["Edit album","Rename"],["Add songs to this artist","Add_songs_to_artist"],["Export song names","music"],["Create new playlist","Create_Playlist"],["Edit playlist","Rename"],["Import playlist","Import_Playlist"],["Export playlist","Export_Playlist"],["Merge artists","Merge_Artists"],["Missing songs by artist","Missing_Artist"],["Update albums","Update_Albums"],["Undo","undo"],["Auto update date","Auto_update_date"],["Delete duplicates","Delete_duplicates"],["Bulk edit","Rename"],["Auto albums","Update_Albums"],["Add covers","Add_covers"]];
 OPT.forEach(o=>icLoad(o[1]));['Album_View_1','Album_View_2','check','refresh','music','undo'].forEach(icLoad);
-const SHOW=[[0,16,20,17,2,1,4,8,13,15],[19,1,2,12,13,15],[4,15],[1],[4,6,12,13],[2,4,8,18],[8,10,11,15]];
+const SHOW=[[0,16,20,17,2,1,4,8,13,15],[19,1,2,12,13,15],[4,15],[1],[4,6,12,13],[2,4,8,18],[8,10,15]];
 let D=[],ST={types:[],all:[],scan:'',dest:'',folders:[],active:[]},m=0,tab=0,cur=-1,pend={},page=null,q='',msOn=false,msel=new Set(),ps=new Set(),kid=0,vf=0,SK=[],artV=Date.now();
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),get=(i,f)=>(i===cur&&f in pend)?pend[f]:D[i][f];
 const lf=t=>{const m=String(t||'').match(/\p{L}/u);return m?m[0]:''},gr=x=>/[\u0370-\u03ff\u1f00-\u1fff]/.test(lf(x.t)),lk=t=>String(t||'').replace(/^[^\p{L}\p{N}]+/u,''),open=()=>pn.style.display=='block',stem=f=>String(f||'').replace(/\.[^.]+$/,'');
-const sec=s=>{const p=(s||'0:0').split(':');return(+p[0])*60+(+p[1]||0)},fmt=t=>Math.floor(t/60)+':'+String(t%60).padStart(2,'0'),num=i=>/^\d+$/.test(D[i].tr||'')&&+D[i].tr>0?D[i].tr:'-';
+const sec=s=>{const p=(s||'0:0').split(':');return(+p[0])*60+(+p[1]||0)},fmt=t=>{const h=Math.floor(t/3600),mi=Math.floor(t%3600/60),x=String(t%60).padStart(2,'0');return h?h+':'+String(mi).padStart(2,'0')+':'+x:mi+':'+x},num=i=>/^\d+$/.test(D[i].tr||'')&&+D[i].tr>0?D[i].tr:'-';
 const np=o=>Object.assign({sub:0,sel:new Set(),selA:new Set(),selR:new Set(),selP:new Set(),ord:[],q:'',m:0},o);
 const snap=d=>({t:d.t,a:d.a,al:d.al,g:d.g,y:d.y,tr:d.tr});
 const IMGOK=new Set();   /* covers that were already shown once: drawn again at once (no fade-in), so re-drawing the list never makes them blink */
@@ -3653,8 +3660,11 @@ function cvClose(){const o=$('cvr');if(o)o.remove();SH=null}
 function cvDraw(){if(!SH)return;let o=$('cvr');if(!o){o=document.createElement('div');o.id='cvr';o.style.cssText='position:fixed;inset:0;z-index:5;background:var(--background);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px);-webkit-user-select:none;user-select:none';document.body.appendChild(o);o.addEventListener('click',cvTap);o.addEventListener('pointerdown',cvHold)}
  const top=o.querySelector('#cvl'),sc=top?top.scrollTop:0,L=SH.items(),all=L.length&&L.every(x=>SH.sel.has(x.id));SH.cur=L;
  const head=SH.tabs().map((t,j)=>'<span data-cvt="'+j+'" class="'+(SH.tab==j?'on':'')+'">'+t+'</span>').join(''),acts=SH.sel.size?SH.bar():SH.foot();SH.acts=acts;
- o.innerHTML='<div class="tabs sm" style="justify-content:center">'+head+'</div><div data-cvall="1" style="align-self:flex-end;display:flex;align-items:center;gap:8px;padding:4px 20px;cursor:pointer;color:var(--muted)">All<span style="width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;border:2px solid '+(all?'var(--accent);background:var(--accent)':'var(--muted)')+'">'+(all?CHK:'')+'</span></div><div id="cvl" style="flex:1;overflow-y:auto;padding:8px 12px">'+(L.map(x=>'<div data-cv="'+x.id+'"'+(SH.sel.has(x.id)?' class="mf"':'')+' style="cursor:pointer">'+x.html+'</div>').join('')||'<div style="padding:24px;color:var(--muted)">Nothing here.</div>')+'</div><div style="display:flex;gap:10px;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))">'+acts.map((a,j)=>'<button class="'+a[1]+'" data-cvb="'+j+'" style="flex:1">'+a[0]+'</button>').join('')+'</div>';$('cvl').scrollTop=sc}
-function cvHold(e){const el=e.target.closest('[data-cv]');if(!el)return;const x0=e.clientX,y0=e.clientY;cvHeld=0;clearTimeout(cvT);const stop=ev=>{if(ev.type!='pointermove'||Math.hypot(ev.clientX-x0,ev.clientY-y0)>8){clearTimeout(cvT);['pointermove','pointerup','pointercancel'].forEach(n=>document.removeEventListener(n,stop,true))}};['pointermove','pointerup','pointercancel'].forEach(n=>document.addEventListener(n,stop,true));
+ o.innerHTML='<div class="tabs sm" style="justify-content:center;zoom:1.1;padding-top:18px">'+head+'</div><div data-cvall="1" style="align-self:flex-start;display:flex;align-items:center;gap:8px;padding:4px 20px;cursor:pointer;color:var(--muted)">All<span style="width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;border:2px solid '+(all?'var(--accent);background:var(--accent)':'var(--muted)')+'">'+(all?CHK:'')+'</span></div><div id="cvl" style="flex:1;overflow-y:auto;padding:8px 12px">'+(L.map(x=>'<div data-cv="'+x.id+'"'+(SH.sel.has(x.id)?' class="mf"':'')+' style="cursor:pointer">'+x.html+'</div>').join('')||'<div style="padding:24px;color:var(--muted)">Nothing here.</div>')+'</div><div style="display:flex;gap:10px;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))">'+acts.map((a,j)=>'<button class="'+a[1]+'" data-cvb="'+j+'" style="flex:1">'+a[0]+'</button>').join('')+'</div>';$('cvl').scrollTop=sc;cvBar(o)}
+function cvBar(o){const l=$('cvl'),h=document.createElement('div');h.style.cssText='position:fixed;right:0;width:26px;height:56px;touch-action:none;display:flex;justify-content:flex-end;z-index:2';h.innerHTML='<div style="width:6px;height:100%;border-radius:3px;background:var(--accent)"></div>';o.appendChild(h);
+ const place=()=>{const r=l.getBoundingClientRect(),m=l.scrollHeight-l.clientHeight;h.style.display=m>20?'flex':'none';if(m>0)h.style.top=(r.top+(r.height-56)*l.scrollTop/m)+'px'};l.onscroll=place;place();
+ h.onpointerdown=e=>{e.stopPropagation();h.setPointerCapture(e.pointerId)};h.onpointermove=e=>{if(!h.hasPointerCapture(e.pointerId))return;const r=l.getBoundingClientRect();l.scrollTop=(e.clientY-r.top-28)/(r.height-56)*(l.scrollHeight-l.clientHeight)};h.onclick=e=>e.stopPropagation()}
+function cvHold(e){if(pn.style.display=='block')closeP();const el=e.target.closest('[data-cv]');if(!el)return;const x0=e.clientX,y0=e.clientY;cvHeld=0;clearTimeout(cvT);const stop=ev=>{if(ev.type!='pointermove'||Math.hypot(ev.clientX-x0,ev.clientY-y0)>8){clearTimeout(cvT);['pointermove','pointerup','pointercancel'].forEach(n=>document.removeEventListener(n,stop,true))}};['pointermove','pointerup','pointercancel'].forEach(n=>document.addEventListener(n,stop,true));
  cvT=setTimeout(()=>{if(!SH)return;cvHeld=1;const v=el.dataset.cv,off=SH.sel.has(v);off?SH.sel.delete(v):SH.sel.add(v);el.classList.toggle('mf',!off);DS.start({off,box:()=>$('cvl'),sel:'[data-cv]',key:r=>r.dataset.cv,anchor:v,set:SH.sel,draw:(r,on)=>r.classList.toggle('mf',on),count:()=>{},done:cvDraw});document.addEventListener('pointerup',()=>setTimeout(()=>{cvHeld=0;cvDraw()},80),{once:true,capture:true})},350)}
 function cvTap(e){e.stopPropagation();const t=x=>e.target.closest('['+x+']');let el;
  if((el=t('data-cvt'))){SH.tab=+el.dataset.cvt;SH.sel.clear();cvDraw()}
@@ -3670,7 +3680,7 @@ function coverSheet(found){let L=found.map((x,j)=>Object.assign({id:'s'+j},x));c
  const drop=()=>{const gone=new Set(chosen());L=L.filter(x=>!gone.has(x));SH.sel.clear();L.length?cvDraw():cvClose()};
  sheet({tabs:()=>['Songs','Images'],
   items(){if(!this.tab)return L.map(x=>({id:x.id,html:sRow(x.d,cPic(x.u,'48px'))}));return groups().map(([u,l])=>{const on=this.open.has(u);return{id:'g'+l[0].id,html:'<div style="position:relative;text-align:center;padding:10px 0 14px">'+cPic(u,'168px')+'<div style="position:relative;padding:8px 40px;color:var(--muted);font-size:14px"><span data-cva="'+esc(u)+'" role="button" aria-label="Expand" style="position:absolute;left:4px;top:0;padding:8px;display:flex;transform:rotate('+(on?90:-90)+'deg)">'+ic('go-back',20)+'</span>'+l.length+(l.length==1?' song':' songs')+'</div>'+(on?'<div style="text-align:left">'+l.map(x=>'<div data-song="'+L.indexOf(x)+'">'+sRow(x.d,cPic(x.u,'40px'))+'</div>').join('')+'</div>':'')+'</div>'}})},
-  tap(id,j){if(this.tab){if(j!==null&&j!==undefined)cvView(L[j])}else{const x=L.find(y=>y.id==id);if(x)cvView(x)}},
+  tap(id,j){if(this.tab){if(j!==null&&j!==undefined)cvView(L[j]);else{this.sel.add(id);cvDraw()}}else{const x=L.find(y=>y.id==id);if(x)cvView(x)}},
   bar(){const b=[['Remove','bc',drop]];if(!this.tab)b.push(['Permanently remove','bsv',async()=>{const ds=chosen().map(x=>x.d);await api('/api/tag',{tag:'nc',on:1,paths:ds.map(d=>d.p)});ds.forEach(d=>d.nc=true);drop()}]);return b},
   foot:()=>[['Cancel','bc',cvClose],['Next','bsv',()=>cvApply(L.slice())]]})}
 async function cvApply(L){const tk=++srchTok;cvClose();let ok=0,done=0,n=0;const show=()=>{pop('<div style="font-size:18px">Adding covers</div><div style="margin:18px 0 6px;font-size:13px;color:var(--muted)">'+Math.round(100*done/L.length)+'%</div><div style="font-size:13px;color:var(--muted)">Tap outside this box to stop.</div>');srchOn=true};show();
@@ -3896,7 +3906,7 @@ const DS=(()=>{let A=null,f=null,raf=0,last=0,carry=0;
  document.addEventListener('touchstart',e=>{if(e.touches.length>1){stop();return}const t=e.target;f={y:e.touches[0].clientY,y0:e.touches[0].clientY};t.addEventListener('touchmove',move,{passive:false});t.addEventListener('touchend',end);t.addEventListener('touchcancel',end)},{capture:true,passive:true});
  document.addEventListener('click',e=>{if(Date.now()<DS.block){e.stopPropagation();e.preventDefault()}},true);
  return{block:0,get on(){return!!A},
-  start(o){if(!f)return;A=Object.assign({base:new Set(o.set),applied:new Set(),moved:false},o);last=0;carry=0;cancelAnimationFrame(raf);raf=requestAnimationFrame(tick)}}})();
+  start(o){if(!f)return;if(pn.style.display=='block'){discard();pn.style.display='none'}A=Object.assign({base:new Set(o.set),applied:new Set(),moved:false},o);last=0;carry=0;cancelAnimationFrame(raf);raf=requestAnimationFrame(tick)}}})();
 ls.addEventListener('touchmove',e=>{if(DS.on&&e.cancelable)e.preventDefault()},{passive:false});
 function dsMark(e,on){e.classList.toggle('sel',on);const a=e.querySelector('.art');if(!a)return;a.classList.toggle('on',on);let k=a.querySelector('.tk2');if(on&&!k){k=document.createElement('span');k.className='tk2';k.innerHTML=ic('check',26);a.appendChild(k)}else if(!on&&k)k.remove()}
 const dsSongs=(i,off)=>DS.start({off,box:()=>ls,sel:'.r[data-i]',key:e=>+e.dataset.i,anchor:i,set:msel,draw:dsMark,count:cntMs,done:()=>render()});
@@ -4127,7 +4137,6 @@ async function suggestions(){const L=D.filter(d=>!d.rn),S=[],K=x=>nz(x).replace(
  M.forEach((big,i)=>M.slice(i+1).forEach(sm=>{if(gone.has(sm.n)||gone.has(big.n))return;const same=sm.L.filter(j=>big.L.some(q=>K(baseT(D[q].t))==K(baseT(D[j].t)))).length;if(!(keyEq(skel(big.n),skel(sm.n))||(same&&same==sm.L.length&&D[sm.L[0]].a===D[big.L[0]].a)))return;gone.add(sm.n);
   O.push({k:'join:'+K(sm.n)+'>'+K(big.n),n:big.n,t:'Move the album "'+sm.n+'" into "'+big.n+'"',m:sm.L.map((j,x)=>({i:j,n:big.L.length+x+1}))})}));
  O.forEach(o=>add(o.k,o.t,()=>albAsk([o,...O.filter(p=>p!==o&&p.m.some(x=>o.m.some(y=>y.i===x.i)))])));
- A.filter(a=>a.length>3&&(a===a.toUpperCase()&&a!==a.toLowerCase()||a===a.toLowerCase()&&a!==a.toUpperCase())).forEach(a=>add('spell:'+K(a),'Check the spelling of "'+a+'"',()=>{go({k:'ar',n:a});artNameEdit()}));
  const T=new Map();L.forEach(d=>T.set(K(d.t),(T.get(K(d.t))||0)+1));if([...T.values()].some(v=>v>1))add('dups','Check for duplicate songs',()=>dupStart());
  const na=L.filter(d=>!d.a||d.a==='Unknown').length;if(na)add('noartist','Rename '+many(na,'with no artist'),()=>quick());
  const nd=L.filter(d=>badY(d.y)&&!d.dm).length;if(nd)add('nodate','Add dates to '+many(nd,'without one'),()=>dateScan());
@@ -4221,10 +4230,13 @@ function yearFor(d,data){if(!data||!data.albums)return'';const al=skel(d.al||'')
  if(own&&goodY(own.year))return own.year;const ys=[];data.albums.forEach(a=>{if(goodY(a.year)&&(a.tracks||[]).some(t=>sameT(d.t,t.title)))ys.push(a.year)});(data.singles||[]).forEach(x=>{const y=String(x.date||'').slice(0,4);if(goodY(y)&&sameT(d.t,x.title))ys.push(y)});return ys.sort()[0]||''}
 async function dateScan(){const sc=scopeSet(),idx=D.map((d,i)=>i).filter(i=>!D[i].rn&&D[i].p&&!D[i].dm&&badY(D[i].y)&&(!sc||sc.has(D[i].p)));if(!idx.length){toast(sc?'Every song you are looking at already has a date':'Every song already has a date');return}
  const tk=++srchTok,byA=new Map();idx.forEach(i=>{const d=D[i],t=String(d.t||''),j=t.lastIndexOf(' - '),a=(d.a&&d.a!=='Unknown'?d.a:(j>0?t.slice(j+3).split(', ')[0]:''))||'';const k=skel(a);if(!byA.has(k))byA.set(k,{a,L:[]});byA.get(k).L.push(i)});
- const A=[...byA.values()],res=new Map();let done=0;
- const show=()=>{pop('<div style="font-size:18px;font-weight:500">Looking for release dates</div><div style="margin-top:22px;font-size:13px;color:var(--muted);text-align:right">'+Math.round(100*done/A.length)+'%</div><div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px"><div style="height:8px;width:'+Math.round(100*done/A.length)+'%;background:var(--accent);border-radius:4px"></div></div><div style="color:var(--muted);margin-top:12px;font-size:13px">'+idx.length+' songs without a date. Tap outside this box to cancel.</div>');srchOn=true};
- show();let n=0;const work=async()=>{while(n<A.length&&tk===srchTok){const g=A[n++];let data=null;if(g.a)try{data=await discGet2(g.a,true,1)}catch(e){}g.L.forEach(i=>{const y=yearFor(D[i],data);if(y)res.set(i,y)});done++;if(tk===srchTok&&done%3==0)show()}};
- await Promise.all(Array.from({length:8},work));if(tk!==srchTok){const L=[...res].map(([i,y])=>{D[i].y=y;return D[i]});if(L.length&&await persist(L)){await dateMark(L);toast(L.length+(L.length==1?' song':' songs')+' updated');render()}return}md.style.display='none';srchOn=false;
+ const res=new Map();let done=0;const apply=(g,data)=>g.L.forEach(i=>{const y=yearFor(D[i],data);if(y)res.set(i,y)});
+ /* artists already looked up are filled in first, so the bar counts only real work */
+ const A=[];await Promise.all([...byA.values()].map(async g=>{let c=null;if(g.a)try{c=await discGet2(g.a,false)}catch(e){}c?apply(g,c):A.push(g)}));if(tk!==srchTok)return;const pct=()=>A.length?Math.round(100*done/A.length):100;
+ const show=()=>{pop('<div style="font-size:18px;font-weight:500">Looking for release dates</div><div style="margin-top:22px;font-size:13px;color:var(--muted);text-align:right">'+pct()+'%</div><div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px"><div style="height:8px;width:'+pct()+'%;background:var(--accent);border-radius:4px"></div></div><div style="color:var(--muted);margin-top:12px;font-size:13px">'+idx.length+' songs without a date. Tap outside this box to cancel.</div>');srchOn=true};
+ show();let n=0;const work=async()=>{while(n<A.length&&tk===srchTok){const g=A[n++];let data=null;if(g.a)try{data=await discGet2(g.a,true,1)}catch(e){}apply(g,data);done++;if(tk===srchTok)show()}};
+ await Promise.race([Promise.all(Array.from({length:5},work)),new Promise(r=>{const w=setInterval(()=>{if(tk!==srchTok){clearInterval(w);r()}else if(done>=A.length)clearInterval(w)},100)})]);if(tk!==srchTok){srchOn=false;return}
+ md.style.display='none';srchOn=false;
  const ch=[],un=[];idx.forEach(i=>{if(res.has(i))ch.push({i,y:res.get(i),old:D[i].y||''});else un.push({i})});dateSheet(ch.concat(un.map(x=>({i:x.i,y:''}))))}
 async function dtApply(){const L=page.ch.map(x=>{const d=D[x.i];d.y=x.y;return d});page=null;renderPage();if(L.length&&!await persist(L))return;await dateMark(L);toast(L.length+(L.length==1?' song':' songs')+' updated');render()}
 async function updList(){const tk=++srchTok;srch('Checking your albums');const out=[];for(const a of albs()){if(tk!==srchTok)return;const c=await albCand(a.n,true);if(c.length)out.push({n:a.n,p:a.p,k:c.length})}if(tk!==srchTok)return;md.style.display='none';go({k:'upl',list:out})}
