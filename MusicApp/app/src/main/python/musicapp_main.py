@@ -475,7 +475,7 @@ def discog_dz(artist):
     if not albums and not singles: return None
     return {"albums": albums, "singles": singles, "_complete": complete}
 
-def discog(artist, cached_only=False):
+def discog(artist, cached_only=False, fast=False):
     """Albums, EPs and singles of an artist with release dates, covers and track lists in the online order.
     Remembered in web_cache.json, so asking again is instant."""
     web_load(); key = wkey(artist); cache = WEBC.setdefault("d5", {})
@@ -488,7 +488,8 @@ def discog(artist, cached_only=False):
         except Exception: log_exc("discography source %d" % i)
     ths = [threading.Thread(target=run, args=(0, discog_dz)), threading.Thread(target=run, args=(1, discog_it)), threading.Thread(target=run, args=(2, discog_sp))]
     for t in ths: t.start()
-    for t in ths: t.join(60)
+    end = time.time() + (9 if fast else 60)
+    for t in ths: t.join(max(0, end - time.time()))
     complete = True
     if parts[0]: complete = parts[0].pop("_complete", True)
     if parts[0] or parts[1] or parts[2]:
@@ -824,7 +825,7 @@ def _read_song_raw(p):
     d["track"] = d["track"] if re.fullmatch(r"\d+", d["track"] or "") else ""
     m2 = re.match(r"\d{4}", d["year"] or ""); d["year"] = m2.group(0) if m2 else ""
     d["ma"] = song_state(p)
-    d["dm"] = date_marked(p)
+    d["dm"], d["nc"] = hidden_marks(p)
     return d
 
 def _scan_raw(folder=None):
@@ -859,6 +860,41 @@ def date_mark(paths):
             else: continue
             n += 1
         except Exception: log_exc("date mark")
+    return n
+
+PICS = {}
+
+def hidden_marks(p):
+    """(date updated, no cover search), opening the file once."""
+    try:
+        ext = p.rsplit(".", 1)[-1].lower(); f = mutagen.File(p)
+        if f is None or f.tags is None: return False, False
+        if ext == "mp3": dm, nc = "TXXX:MUSICAPP_DATE" in f.tags, "TXXX:MUSICAPP_NOCOVER" in f.tags
+        elif ext in ("m4a", "mp4"): dm, nc = "----:com.apple.iTunes:MUSICAPP_DATE" in f.tags, "----:com.apple.iTunes:MUSICAPP_NOCOVER" in f.tags
+        else: dm, nc = "MUSICAPP_DATE" in f.tags, "MUSICAPP_NOCOVER" in f.tags
+        return (dm and date_marked(p)), nc
+    except Exception: return False, False
+
+def set_tag(paths, tag, on):
+    name = "MUSICAPP_DATE" if tag == "dm" else "MUSICAPP_NOCOVER"
+    if tag == "dm" and on: return date_mark(paths)
+    n = 0
+    for p in paths:
+        try:
+            ext = p.rsplit(".", 1)[-1].lower()
+            if ext == "mp3":
+                from mutagen.id3 import ID3, TXXX
+                t = ID3(p); t.delall("TXXX:" + name)
+                if on: t.add(TXXX(encoding=3, desc=name, text=["1"]))
+                t.save(p, v2_version=3)
+            else:
+                f = mutagen.File(p)
+                key = "----:com.apple.iTunes:" + name if ext in ("m4a", "mp4") else name
+                if key in f.tags: del f.tags[key]
+                if on: f[key] = [b"1"] if ext in ("m4a", "mp4") else ["1"]
+                f.save()
+            TAGC.pop(p, None); n += 1
+        except Exception: log_exc("set tag")
     return n
 
 def date_marked(p):
@@ -3196,7 +3232,7 @@ class H(BaseHTTPRequestHandler):
                     with LOCK: self.send(watch(body.get("items") or []))
                 elif self.path == "/api/cover_fix": self.send(cover_fix())
                 elif self.path == "/api/album_cover": self.send(album_cover(body.get("artist", ""), body.get("album", ""), body.get("paths", []), set(body.get("fresh", []))))
-                else: self.send(discog(body.get("artist", ""), self.path == "/api/discog_cached"))
+                else: self.send(discog(body.get("artist", ""), self.path == "/api/discog_cached", bool(body.get("fast"))))
             except Exception as e: self.send(err_obj(e, self.path))
             return
         if self.path.startswith("/api/pl_"):  # playlists have their own lock so a running sync never blocks the rest of the app
@@ -3254,11 +3290,21 @@ class H(BaseHTTPRequestHandler):
                 elif self.path == "/api/rename_last": self.send({"running": APPLY["running"], "res": None if APPLY["seen"] else APPLY["res"]})
                 elif self.path == "/api/rename_last_clear": APPLY["seen"] = True; self.send({"ok": 1})
                 elif self.path == "/api/oldcover": keep_old_cover(body["path"]); self.send({"ok": 1})
-                elif self.path == "/api/nocover": self.send({"paths": [p for p in body.get("paths", []) if not has_cover(p)]})
+                elif self.path == "/api/tag": self.send({"ok": set_tag(body.get("paths", []), body.get("tag"), body.get("on"))})
+                elif self.path == "/api/nocover":
+                    from concurrent.futures import ThreadPoolExecutor
+                    ps = body.get("paths", [])
+                    with ThreadPoolExecutor(6) as ex: has = list(ex.map(has_cover, ps))
+                    self.send({"paths": [p for p, h in zip(ps, has) if not h]})
                 elif self.path == "/api/cover":
                     if body.get("url"):
                         if not str(body["url"]).startswith(("https://", "http://")): raise ValueError("Not a web picture")
-                        with urllib.request.urlopen(body["url"], timeout=20) as r: set_cover(body["path"], r.read())
+                        pic = PICS.get(body["url"])
+                        if pic is None:
+                            with urllib.request.urlopen(body["url"], timeout=20) as r: pic = r.read()
+                            if len(PICS) >= 40: PICS.clear()
+                            PICS[body["url"]] = pic
+                        set_cover(body["path"], pic)
                     elif body["data"]: set_cover(body["path"], base64.b64decode(body["data"]))
                     else: remove_cover(body["path"], body.get("album"))
                     self.send({"ok": 1})
@@ -3589,36 +3635,62 @@ cd.addEventListener('pointermove',e=>{if(Math.hypot(e.clientX-pxy[0],e.clientY-p
 ['pointerup','pointercancel','touchend'].forEach(n=>document.addEventListener(n,()=>{clearTimeout(pt);setTimeout(()=>pheld=0,150)},true));
 document.addEventListener('click',e=>{if(pheld&&e.isTrusted&&cd.contains(e.target)){e.stopPropagation();e.preventDefault()}},true);
 /* Add covers: find a picture for each song, preview, then apply */
-let CV=null;
-async function addCovers(){const sc=scopeSet();let L=D.filter(d=>!d.rn&&d.p&&(!sc||sc.has(d.p)));if(msOn)exitMs();
+async function addCovers(){const sc=scopeSet();let L=D.filter(d=>!d.rn&&d.p&&!d.nc&&(!sc||sc.has(d.p)));if(msOn)exitMs();
  if(!sc){const r=await api('/api/nocover',{paths:L.map(d=>d.p)}),no=new Set(r.paths||[]);L=L.filter(d=>no.has(d.p))}
  if(!L.length){toast('Every song already has a photo');return}
  const tk=++srchTok,byA=new Map(),found=[];L.forEach(d=>{const k=skel(d.a||'');if(!byA.has(k))byA.set(k,[]);byA.get(k).push(d)});const G=[...byA.values()];let n=0,done=0;
  const show=()=>{pop('<div style="font-size:18px">Looking for covers</div><div style="margin:18px 0 6px;font-size:13px;color:var(--muted)">'+Math.round(100*done/G.length)+'%</div><div style="font-size:13px;color:var(--muted)">Tap outside this box to cancel.</div>');srchOn=true};show();
- const work=async()=>{while(n<G.length&&tk===srchTok){const g=G[n++];let c=null;if(g[0].a&&g[0].a!=='Unknown')try{c=await discGet2(g[0].a,true)}catch(e){}
+ const work=async()=>{while(n<G.length&&tk===srchTok){const g=G[n++];let c=null;if(g[0].a&&g[0].a!=='Unknown')try{c=await discGet2(g[0].a,true,1)}catch(e){}
    if(c)g.forEach(d=>{const has=a=>(a.tracks||[]).some(t=>sameT(d.t,t.title)),al=(c.albums||[]).find(a=>d.al&&nz(a.title)==nz(d.al)&&covU(a))||(c.singles||[]).find(x=>sameT(d.t,x.title)&&covU(x))||(c.albums||[]).find(a=>covU(a)&&has(a));if(al)found.push({d,u:covU(al)})});done++;if(tk===srchTok)show()}};
  await Promise.all(Array.from({length:6},work));if(tk!==srchTok)return;srchOn=false;md.style.display='none';if(!found.length){toast('No covers found');return}
- CV={L:found,tab:0,sel:new Set(),open:new Set()};cvDraw()}
-function cvClose(){const o=$('cvr');if(o)o.remove();CV=null}
-function cvDraw(){if(!CV)return;let o=$('cvr');if(!o){o=document.createElement('div');o.id='cvr';o.style.cssText='position:fixed;inset:0;z-index:5;background:var(--background);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px);-webkit-user-select:none;user-select:none';document.body.appendChild(o);o.addEventListener('click',cvTap);o.addEventListener('pointerdown',cvHold)}
- const top=o.querySelector('#cvl'),sc=top?top.scrollTop:0,pic=(u,sz)=>'<img loading="lazy" src="'+esc(u)+'" style="width:'+sz+';height:'+sz+';border-radius:14px;object-fit:cover">',row=x=>{const k=CV.L.indexOf(x);return'<div class="r'+(CV.sel.has(k)?' sel':'')+'" data-cv="'+k+'">'+pic(x.u,'48px')+'<div style="min-width:0;flex:1"><div class="t">'+esc(x.d.t)+'</div><div class="s">'+esc(x.d.a||'')+'</div></div></div>'};
- let h;if(!CV.tab)h=CV.L.map(row).join('');else{const g=new Map();CV.L.forEach(x=>{if(!g.has(x.u))g.set(x.u,[]);g.get(x.u).push(x)});h=[...g].map(([u,l])=>{const on=CV.open.has(u);return'<div style="position:relative;text-align:center;margin-bottom:26px">'+pic(u,'168px')+'<div style="position:relative;padding:8px 40px;color:var(--muted);font-size:14px"><span data-cva="'+esc(u)+'" role="button" aria-label="Expand" style="position:absolute;left:4px;top:0;padding:8px;display:flex;transform:rotate('+(on?90:-90)+'deg)">'+ic('go-back',20)+'</span>'+l.length+(l.length==1?' song':' songs')+'</div>'+(on?'<div style="text-align:left">'+l.map(row).join('')+'</div>':'')+'</div>'}).join('')}
- o.innerHTML='<div class="tabs sm" style="justify-content:center"><span data-cvt="0" class="'+(CV.tab?'':'on')+'">Songs</span><span data-cvt="1" class="'+(CV.tab?'on':'')+'">Images</span></div><div id="cvl" style="flex:1;overflow-y:auto;padding:8px 12px">'+h+'</div><div style="display:flex;gap:10px;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))"><button class="bc" data-cvc="1" style="flex:1">Cancel</button><button class="bsv" data-cvn="1" style="flex:1">'+(CV.sel.size?'Remove ('+CV.sel.size+')':'Next')+'</button></div>';$('cvl').scrollTop=sc}
-let cvT=null,cvHeld=0;
-function cvHold(e){const el=e.target.closest('[data-cv]');if(!el)return;const x0=e.clientX,y0=e.clientY;cvHeld=0;clearTimeout(cvT);const stop=ev=>{if(ev.type!='pointermove'||Math.hypot(ev.clientX-x0,ev.clientY-y0)>8){clearTimeout(cvT);['pointermove','pointerup','pointercancel'].forEach(n=>document.removeEventListener(n,stop,true))}};['pointermove','pointerup','pointercancel'].forEach(n=>document.addEventListener(n,stop,true));
- cvT=setTimeout(()=>{cvHeld=1;const v=el.dataset.cv,off=CV.sel.has(+v);off?CV.sel.delete(+v):CV.sel.add(+v);cvDraw();DS.start({off,box:()=>$('cvl'),sel:'[data-cv]',key:r=>r.dataset.cv,anchor:v,set:{has:k=>CV.sel.has(+k),add:k=>CV.sel.add(+k),delete:k=>CV.sel.delete(+k),[Symbol.iterator]:()=>[...CV.sel].map(String)[Symbol.iterator]()},draw:dsMark,count:()=>{},done:cvDraw})},350)}
-function cvTap(e){e.stopPropagation();const t=x=>e.target.closest('['+x+']');let el;
- if((el=t('data-cvt'))){CV.tab=+el.dataset.cvt;cvDraw()}else if((el=t('data-cva'))){const u=el.dataset.cva;CV.open.has(u)?CV.open.delete(u):CV.open.add(u);cvDraw()}
- else if(t('data-cvc'))cvClose();else if(t('data-cvn')){if(CV.sel.size){CV.L=CV.L.filter((x,k)=>!CV.sel.has(k));CV.sel.clear();if(!CV.L.length)cvClose();else cvDraw()}else cvApply()}
- else if((el=t('data-cv'))){if(cvHeld){cvHeld=0;return}const k=+el.dataset.cv;if(CV.sel.size){CV.sel.has(k)?CV.sel.delete(k):CV.sel.add(k);cvDraw()}else cvView(CV.L[k])}}
+ coverSheet(found)}
 /* the song page, view only, with the new cover */
 function cvView(x){openP(D.indexOf(x.d));pn.querySelectorAll('.v,#rnT,#pimg').forEach(v=>{v.removeAttribute('contenteditable');v.style.pointerEvents='none'});$('pimg').innerHTML='<img src="'+esc(x.u)+'">'}
-async function cvApply(){const L=CV.L.slice(),tk=++srchTok;cvClose();let ok=0;for(let j=0;j<L.length&&tk===srchTok;j++){pop('<div style="font-size:18px">Adding covers</div><div style="margin:18px 0 6px;font-size:13px;color:var(--muted)">'+Math.round(100*j/L.length)+'%</div><div style="font-size:13px;color:var(--muted)">Tap outside this box to stop.</div>');srchOn=true;try{const r=await api('/api/cover',{path:L[j].d.p,url:L[j].u});if(r.ok)ok++}catch(e){}}
- srchOn=false;md.style.display='none';artV=Date.now();await load();if(page)rp();toast(ok+(ok==1?' cover added':' covers added'))}
-/* playlist photo: tap the cover, in the playlist or while creating it */
-const small=u=>new Promise(r=>{if(!u)return r('');const m=new Image();m.onload=()=>{const c=document.createElement('canvas'),k=Math.min(1,600/Math.max(m.width,m.height));c.width=Math.round(m.width*k);c.height=Math.round(m.height*k);c.getContext('2d').drawImage(m,0,0,c.width,c.height);r(c.toDataURL('image/jpeg',.85))};m.onerror=()=>r(u);m.src=u});
-document.addEventListener('click',e=>{if(!e.target.closest('.cv')||!page||(page.k!='pl'&&page.k!='ped')||asel.size||plong)return;e.stopPropagation();e.preventDefault();const P=page;
- askPhoto(async u=>{const photo=await small(u);if(P.k=='ped')P.photo=photo;else{const l=plFind(P.n);if(!l)return;const r=await api('/api/pl_save',{orig:l.name,name:l.name,songs:l.songs,photo});if(r.error){toast(r.error);return}await plLoad();render()}if(page===P)rp()})},true);
+/* one review screen for covers, dates and tags: tabs, hold-and-slide selecting like the Songs tab, an "All" circle */
+let SH=null,cvT=null,cvHeld=0;
+function sheet(cfg){cvClose();SH=Object.assign({tab:0,sel:new Set(),open:new Set()},cfg);cvDraw()}
+function cvClose(){const o=$('cvr');if(o)o.remove();SH=null}
+function cvDraw(){if(!SH)return;let o=$('cvr');if(!o){o=document.createElement('div');o.id='cvr';o.style.cssText='position:fixed;inset:0;z-index:5;background:var(--background);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px);-webkit-user-select:none;user-select:none';document.body.appendChild(o);o.addEventListener('click',cvTap);o.addEventListener('pointerdown',cvHold)}
+ const top=o.querySelector('#cvl'),sc=top?top.scrollTop:0,L=SH.items(),all=L.length&&L.every(x=>SH.sel.has(x.id));SH.cur=L;
+ const head=SH.tabs().map((t,j)=>'<span data-cvt="'+j+'" class="'+(SH.tab==j?'on':'')+'">'+t+'</span>').join(''),acts=SH.sel.size?SH.bar():SH.foot();SH.acts=acts;
+ o.innerHTML='<div class="tabs sm" style="justify-content:center">'+head+'</div><div data-cvall="1" style="align-self:flex-end;display:flex;align-items:center;gap:8px;padding:4px 20px;cursor:pointer;color:var(--muted)">All<span style="width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;border:2px solid '+(all?'var(--accent);background:var(--accent)':'var(--muted)')+'">'+(all?CHK:'')+'</span></div><div id="cvl" style="flex:1;overflow-y:auto;padding:8px 12px">'+(L.map(x=>'<div data-cv="'+x.id+'"'+(SH.sel.has(x.id)?' class="mf"':'')+' style="cursor:pointer">'+x.html+'</div>').join('')||'<div style="padding:24px;color:var(--muted)">Nothing here.</div>')+'</div><div style="display:flex;gap:10px;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))">'+acts.map((a,j)=>'<button class="'+a[1]+'" data-cvb="'+j+'" style="flex:1">'+a[0]+'</button>').join('')+'</div>';$('cvl').scrollTop=sc}
+function cvHold(e){const el=e.target.closest('[data-cv]');if(!el)return;const x0=e.clientX,y0=e.clientY;cvHeld=0;clearTimeout(cvT);const stop=ev=>{if(ev.type!='pointermove'||Math.hypot(ev.clientX-x0,ev.clientY-y0)>8){clearTimeout(cvT);['pointermove','pointerup','pointercancel'].forEach(n=>document.removeEventListener(n,stop,true))}};['pointermove','pointerup','pointercancel'].forEach(n=>document.addEventListener(n,stop,true));
+ cvT=setTimeout(()=>{if(!SH)return;cvHeld=1;const v=el.dataset.cv,off=SH.sel.has(v);off?SH.sel.delete(v):SH.sel.add(v);el.classList.toggle('mf',!off);DS.start({off,box:()=>$('cvl'),sel:'[data-cv]',key:r=>r.dataset.cv,anchor:v,set:SH.sel,draw:(r,on)=>r.classList.toggle('mf',on),count:()=>{},done:cvDraw});document.addEventListener('pointerup',()=>setTimeout(()=>{cvHeld=0;cvDraw()},80),{once:true,capture:true})},350)}
+function cvTap(e){e.stopPropagation();const t=x=>e.target.closest('['+x+']');let el;
+ if((el=t('data-cvt'))){SH.tab=+el.dataset.cvt;SH.sel.clear();cvDraw()}
+ else if(t('data-cvall')){const all=SH.cur.every(x=>SH.sel.has(x.id));SH.cur.forEach(x=>all?SH.sel.delete(x.id):SH.sel.add(x.id));cvDraw()}
+ else if((el=t('data-cva'))){const u=el.dataset.cva;SH.open.has(u)?SH.open.delete(u):SH.open.add(u);cvDraw()}
+ else if((el=t('data-cvb'))){SH.acts[+el.dataset.cvb][2]()}
+ else if((el=t('data-cv'))){if(cvHeld){cvHeld=0;return}const id=el.dataset.cv;if(SH.sel.size){SH.sel.has(id)?SH.sel.delete(id):SH.sel.add(id);cvDraw()}else{const s=t('data-song');SH.tap(id,s&&+s.dataset.song)}}}
+const sRow=(d,pic,right)=>'<div class="r">'+pic+'<div style="min-width:0;flex:1"><div class="t">'+esc(d.t)+'</div><div class="s">'+esc(d.a||'')+'</div></div>'+(right||'')+'</div>';
+/* covers */
+const cPic=(u,z)=>'<img loading="lazy" src="'+esc(u)+'" style="width:'+z+';height:'+z+';border-radius:14px;object-fit:cover">';
+function coverSheet(found){let L=found.map((x,j)=>Object.assign({id:'s'+j},x));const groups=()=>{const g=new Map();L.forEach(x=>{if(!g.has(x.u))g.set(x.u,[]);g.get(x.u).push(x)});return[...g]};
+ const chosen=()=>SH.tab?groups().filter(g=>SH.sel.has('g'+g[1][0].id)).flatMap(g=>g[1]):L.filter(x=>SH.sel.has(x.id));
+ const drop=()=>{const gone=new Set(chosen());L=L.filter(x=>!gone.has(x));SH.sel.clear();L.length?cvDraw():cvClose()};
+ sheet({tabs:()=>['Songs','Images'],
+  items(){if(!this.tab)return L.map(x=>({id:x.id,html:sRow(x.d,cPic(x.u,'48px'))}));return groups().map(([u,l])=>{const on=this.open.has(u);return{id:'g'+l[0].id,html:'<div style="position:relative;text-align:center;padding:10px 0 14px">'+cPic(u,'168px')+'<div style="position:relative;padding:8px 40px;color:var(--muted);font-size:14px"><span data-cva="'+esc(u)+'" role="button" aria-label="Expand" style="position:absolute;left:4px;top:0;padding:8px;display:flex;transform:rotate('+(on?90:-90)+'deg)">'+ic('go-back',20)+'</span>'+l.length+(l.length==1?' song':' songs')+'</div>'+(on?'<div style="text-align:left">'+l.map(x=>'<div data-song="'+L.indexOf(x)+'">'+sRow(x.d,cPic(x.u,'40px'))+'</div>').join('')+'</div>':'')+'</div>'}})},
+  tap(id,j){if(this.tab){if(j!==null&&j!==undefined)cvView(L[j])}else{const x=L.find(y=>y.id==id);if(x)cvView(x)}},
+  bar(){const b=[['Remove','bc',drop]];if(!this.tab)b.push(['Permanently remove','bsv',async()=>{const ds=chosen().map(x=>x.d);await api('/api/tag',{tag:'nc',on:1,paths:ds.map(d=>d.p)});ds.forEach(d=>d.nc=true);drop()}]);return b},
+  foot:()=>[['Cancel','bc',cvClose],['Next','bsv',()=>cvApply(L.slice())]]})}
+async function cvApply(L){const tk=++srchTok;cvClose();let ok=0,done=0,n=0;const show=()=>{pop('<div style="font-size:18px">Adding covers</div><div style="margin:18px 0 6px;font-size:13px;color:var(--muted)">'+Math.round(100*done/L.length)+'%</div><div style="font-size:13px;color:var(--muted)">Tap outside this box to stop.</div>');srchOn=true};show();
+ const work=async()=>{while(n<L.length&&tk===srchTok){const x=L[n++];try{const r=await api('/api/cover',{path:x.d.p,url:x.u});if(r.ok)ok++}catch(e){}done++;if(tk===srchTok)show()}};
+ await Promise.all(Array.from({length:4},work));srchOn=false;md.style.display='none';artV=Date.now();await load();if(page)rp();toast(ok+(ok==1?' cover added':' covers added'))}
+/* release dates: check and correct before they are written */
+function dateSheet(L){const found=()=>L.filter(x=>x.y),miss=()=>L.filter(x=>!x.y);
+ const ask=xs=>{pop('<div style="font-size:18px;font-weight:500;margin-bottom:6px">'+esc(xs.length==1?D[xs[0].i].t:xs.length+' songs')+'</div><div class="nt">Year, or full date as 2024-05-17</div><input class="in" id="dtv" inputmode="numeric" autocomplete="off" value="'+esc(xs.length==1?xs[0].y||'':'')+'"><div style="display:flex;gap:10px;margin-top:14px"><button class="bc" id="dtc" style="flex:1">Cancel</button><button class="bsv" id="dts" style="flex:1">Save</button></div>',()=>{$('dtc').onclick=()=>{md.style.display='none'};$('dts').onclick=()=>{const v=$('dtv').value.trim();if(v&&!/^(19|20)\d\d(-\d\d(-\d\d)?)?$/.test(v)){toast('Write it like 2024 or 2024-05-17');return}xs.forEach(x=>x.y=v);md.style.display='none';SH.sel.clear();cvDraw()}})};
+ sheet({tabs:()=>['Found ('+found().length+')','Not found ('+miss().length+')'],
+  items(){return(this.tab?miss():found()).map(x=>({id:'i'+x.i,html:sRow(D[x.i],tl(0,D[x.i].p),x.y?'<div style="font-size:13px;color:var(--accent)">'+esc(x.y)+'</div>':'')}))},
+  tap(id){ask(L.filter(x=>'i'+x.i==id))},
+  bar(){return[['Edit date','bsv',()=>ask(L.filter(x=>this.sel.has('i'+x.i)))]]},
+  foot:()=>[['Cancel','bc',cvClose],['Save','bsv',async()=>{const S=found().map(x=>{const d=D[x.i];d.y=x.y;return d});cvClose();if(!S.length||!await persist(S))return;await dateMark(S);toast(S.length+(S.length==1?' song':' songs')+' updated');render();if(page)rp()}]]})}
+/* the three hidden tags, from Advanced settings */
+const TAGS=[['ren','Renamed',d=>d.ma=='1'],['dm','Date updated',d=>d.dm],['nc','No cover search',d=>d.nc]];
+function tagSheet([key,name,has]){const L=()=>D.filter(d=>!d.rn&&d.p&&has(d));if(!L().length){toast('No song has this tag');return}md.style.display='none';
+ const strip=async S=>{const paths=S.map(d=>d.p);const r=key=='ren'?await api('/api/set_renamed',{paths,yes:false}):await api('/api/tag',{tag:key,on:0,paths});if(r.error){toast(r.error);return}await load();if(!SH)return;SH.sel.clear();L().length?cvDraw():cvClose();if(page)rp();else render()};
+ sheet({tabs:()=>[name+' ('+L().length+')'],items:()=>L().map(d=>({id:'p'+D.indexOf(d),html:sRow(d,tl(0,d.p))})),tap(){},
+  bar(){return[['Remove tag','bsv',()=>strip(L().filter(d=>this.sel.has('p'+D.indexOf(d))))]]},
+  foot:()=>[['Close','bc',cvClose],['Remove from all','bsv',()=>{pop('<div style="margin-bottom:16px">Remove the tag "'+name+'" from '+L().length+' songs?</div><div style="display:flex;gap:10px"><button class="bc" id="tgc" style="flex:1">Cancel</button><button class="bsv" id="tgy" style="flex:1">Remove</button></div>',()=>{$('tgc').onclick=()=>{md.style.display='none'};$('tgy').onclick=()=>{md.style.display='none';strip(L())}})}]]})}
 /* tap any song photo to change it */
 let askT=0;
 let askEl=null;document.addEventListener('pointerdown',e=>{const x=e.target.closest('#pimg,.cv,#be_img');if(x)askEl=x},true);
@@ -3691,7 +3763,7 @@ function discard(real){if(real){if(cur>=0&&D[cur])delete D[cur].dr}else if(open(
 function chkSync(){if(page&&page.chk&&!D.some(d=>d.dr))page.chk=0;$('rs').textContent=page&&page.chk?'Save all changes':(page&&page.retry?'Try again':'Save')}
 function closeP(){dupC=null;discard();pn.style.display='none';render();if(page)rp()}
 function pick(i){if(open()&&i===cur){closeP();return}if(open())discard();openP(i)}
-async function persist(list,noUndo){const ch=(list||D).filter(d=>d.p&&d._o&&['t','a','al','g','y','tr'].some(k=>d[k]!==d._o[k]));if(!ch.length)return true;const r=await api('/api/tags_bulk',{items:ch.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return false}ch.forEach(d=>{if(r.moved&&r.moved[d.p])d.p=r.moved[d.p]});if(!UG&&!noUndo)undoPush(ch);PCT.clear();const moved=UG||noUndo||NOCOVER?[]:ch.filter(d=>d.al&&d.al!==d._o.al);ch.forEach(d=>d._o=snap(d));if(moved.length)coverFor(moved);return true}
+async function persist(list,noUndo){const ch=(list||D).filter(d=>d.p&&d._o&&['t','a','al','g','y','tr'].some(k=>d[k]!==d._o[k]));if(!ch.length)return true;const dated=ch.filter(d=>goodY(d.y)&&d.al===d._o.al&&(d.y!==d._o.y||d.dm));setTimeout(()=>{if(dated.length)dateMark(dated)},1500);const r=await api('/api/tags_bulk',{items:ch.map(d=>({path:d.p,tags:{title:d.t,artist:d.a,album:d.al,albumartist:d.al?d.a:'',genre:d.g,year:d.y,track:d.tr}}))});if(r.error){pop('<div style="word-break:break-word">'+esc(r.error)+'</div>'+okb());return false}ch.forEach(d=>{if(r.moved&&r.moved[d.p])d.p=r.moved[d.p]});if(!UG&&!noUndo)undoPush(ch);PCT.clear();const moved=UG||noUndo||NOCOVER?[]:ch.filter(d=>d.al&&d.al!==d._o.al);ch.forEach(d=>d._o=snap(d));if(moved.length)coverFor(moved);return true}
 const UNDO=(()=>{try{return JSON.parse(localStorage.getItem('retag_undo')||'[]').slice(-5)}catch(e){return[]}})();
 const undoSave=()=>{try{localStorage.setItem('retag_undo',JSON.stringify(UNDO))}catch(e){}};
 function undoPush(ch){UNDO.push({k:'t',L:ch.map(d=>({p:d.p,v:Object.assign({},d._o)}))});while(UNDO.length>5)UNDO.shift();undoSave()}
@@ -4030,7 +4102,7 @@ async function albPlus(){if(page.plus){page.plus=false;rp();return}
  page.pa=art;page.po=ol;page.plus=true;rp()}
 const updBtn=on=>'<div id="updbtn" role="button" aria-label="Update album" style="margin-left:auto;margin-right:6px;width:40px;height:40px;border-radius:50%;box-sizing:border-box;display:flex;align-items:center;justify-content:center;cursor:pointer;'+(on?'background:var(--accent);color:#fff':'border:1.5px solid var(--not-downloaded);color:var(--not-downloaded)')+'">'+ic('update-albums',22)+'</div>';
 const DGF={};
-async function discGet2(art,online){const k=skel(art);if(DG[k])return DG[k];const c=await api('/api/discog_cached',{artist:art});if(c&&c.albums){DG[k]=c;return c}if(!online)return c;if(DGF[k]&&Date.now()-DGF[k]<600000)return null;const o=await api('/api/discog',{artist:art});if(o&&o.albums){DG[k]=o;return o}DGF[k]=Date.now();return o}
+async function discGet2(art,online,fast){const k=skel(art);if(DG[k])return DG[k];const c=await api('/api/discog_cached',{artist:art});if(c&&c.albums){DG[k]=c;return c}if(!online)return c;if(DGF[k]&&Date.now()-DGF[k]<600000)return null;const o=await api('/api/discog',{artist:art,fast:fast?1:0});if(o&&o.albums){DG[k]=o;return o}DGF[k]=Date.now();return o}
 let warmAB=false;
 async function warmAlbums(){if(warmAB)return;warmAB=true;try{const seen=new Set();for(const a of albs()){const L=D.filter(d=>!d.rn&&d.al===a.n),cnt={};L.forEach(d=>{cnt[d.a]=(cnt[d.a]||0)+1});const art=Object.keys(cnt).sort((x,y)=>cnt[y]-cnt[x])[0];if(!art||seen.has(skel(art)))continue;seen.add(skel(art));await discGet2(art,true)}}catch(e){}warmAB=false;refreshView()}
 async function albFind(artist,album){const x=await api('/api/album_find',{artist,album});return x&&x.tracks?x:null}
@@ -4151,9 +4223,9 @@ async function dateScan(){const sc=scopeSet(),idx=D.map((d,i)=>i).filter(i=>!D[i
  const tk=++srchTok,byA=new Map();idx.forEach(i=>{const d=D[i],t=String(d.t||''),j=t.lastIndexOf(' - '),a=(d.a&&d.a!=='Unknown'?d.a:(j>0?t.slice(j+3).split(', ')[0]:''))||'';const k=skel(a);if(!byA.has(k))byA.set(k,{a,L:[]});byA.get(k).L.push(i)});
  const A=[...byA.values()],res=new Map();let done=0;
  const show=()=>{pop('<div style="font-size:18px;font-weight:500">Looking for release dates</div><div style="margin-top:22px;font-size:13px;color:var(--muted);text-align:right">'+Math.round(100*done/A.length)+'%</div><div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px"><div style="height:8px;width:'+Math.round(100*done/A.length)+'%;background:var(--accent);border-radius:4px"></div></div><div style="color:var(--muted);margin-top:12px;font-size:13px">'+idx.length+' songs without a date. Tap outside this box to cancel.</div>');srchOn=true};
- show();let n=0;const work=async()=>{while(n<A.length&&tk===srchTok){const g=A[n++];let data=null;if(g.a)try{data=await discGet2(g.a,true)}catch(e){}g.L.forEach(i=>{const y=yearFor(D[i],data);if(y)res.set(i,y)});done++;if(tk===srchTok&&done%3==0)show()}};
+ show();let n=0;const work=async()=>{while(n<A.length&&tk===srchTok){const g=A[n++];let data=null;if(g.a)try{data=await discGet2(g.a,true,1)}catch(e){}g.L.forEach(i=>{const y=yearFor(D[i],data);if(y)res.set(i,y)});done++;if(tk===srchTok&&done%3==0)show()}};
  await Promise.all(Array.from({length:8},work));if(tk!==srchTok){const L=[...res].map(([i,y])=>{D[i].y=y;return D[i]});if(L.length&&await persist(L)){await dateMark(L);toast(L.length+(L.length==1?' song':' songs')+' updated');render()}return}md.style.display='none';srchOn=false;
- const ch=[],un=[];idx.forEach(i=>{if(res.has(i))ch.push({i,y:res.get(i),old:D[i].y||''});else un.push({i})});go({k:'dt',ch,un,rt:0})}
+ const ch=[],un=[];idx.forEach(i=>{if(res.has(i))ch.push({i,y:res.get(i),old:D[i].y||''});else un.push({i})});dateSheet(ch.concat(un.map(x=>({i:x.i,y:''}))))}
 async function dtApply(){const L=page.ch.map(x=>{const d=D[x.i];d.y=x.y;return d});page=null;renderPage();if(L.length&&!await persist(L))return;await dateMark(L);toast(L.length+(L.length==1?' song':' songs')+' updated');render()}
 async function updList(){const tk=++srchTok;srch('Checking your albums');const out=[];for(const a of albs()){if(tk!==srchTok)return;const c=await albCand(a.n,true);if(c.length)out.push({n:a.n,p:a.p,k:c.length})}if(tk!==srchTok)return;md.style.display='none';go({k:'upl',list:out})}
 
@@ -4795,8 +4867,9 @@ document.head.insertAdjacentHTML('beforeend','<style>html .top{background-color:
 window.addEventListener('load',()=>setTimeout(async()=>{if(!(window.Android&&window.Android.installApk))return;let repo='';try{repo=(localStorage.getItem('updRepo')||'').trim()}catch(e){}
  const r=await api('/api/update_check',{repo,token:''});if(r&&r.error&&!r.offline)toast('Update check failed: '+r.error);else if(r&&r.latest!==undefined&&!r.known)toast('Update check: the newest build has no version number')},4000));
 async function advSet(){const s=await api('/api/settings');if(s&&s.eff)ST=Object.assign(ST,s);const updInfo=await UPDATER.info();
- pop('<div style="font-size:18px;font-weight:500">Advanced settings</div><div class="sh" style="margin-top:14px">Folders the app uses</div>'+ADV.map(x=>'<div class="r" data-adv="'+x[0]+'" style="margin-top:8px;padding:10px 12px;background:var(--background)"><div style="min-width:0"><div class="t">'+x[1]+'</div><div class="s" style="word-break:break-all;white-space:normal">'+esc((ST.eff||{})[x[0]]||'')+'</div></div></div>').join('')+'<div class="nt">App folder (the app and its settings live here): '+esc((ST.eff||{}).app||'')+'</div><div class="sh" style="margin-top:18px">File types that count as songs</div><div style="display:flex;flex-wrap:wrap;gap:8px">'+ST.all.map(k=>{const on=ST.types.includes(k);return'<div class="ck'+(on?' on':'')+'" data-ty="'+k+'"><div class="bx">'+(on?CHK:'')+'</div>'+k.toUpperCase()+'</div>'}).join('')+'</div><div class="sh" style="margin-top:18px">When renaming</div><div style="display:flex;flex-wrap:wrap;gap:8px">'+[['date','Add the date automatically',ST.auto_date!==0],['album','Add the album automatically',ST.auto_album!==0]].map(x=>'<div class="ck'+(x[2]?' on':'')+'" data-au="'+x[0]+'"><div class="bx">'+(x[2]?CHK:'')+'</div>'+x[1]+'</div>').join('')+'</div><div class="nt">After a rename the app looks up the release date and the album of the renamed songs online, only where they are empty.</div><div class="sh" style="margin-top:18px">Last.fm key (optional)</div><input class="in" id="lfk2" autocomplete="off" placeholder="Helps Find similar songs" value="'+esc(ST.lastfm||'')+'"><div class="nt">A free key gives better similar-song results. <a href="https://www.last.fm/api/account/create" target="_blank" style="color:var(--accent)">Get one at last.fm</a>: sign in, give the app any name, and paste the API key here.</div><div class="sh" style="margin-top:18px">Spotify keys (optional)</div><input class="in" id="spi" autocomplete="off" placeholder="Client ID" value="'+esc(ST.sp_id||'')+'"><input class="in" id="sps" autocomplete="off" placeholder="Client secret" style="margin-top:8px" value="'+esc(ST.sp_secret||'')+'"><div class="nt">With these, Missing songs by artist also uses Spotify, which has the most complete list. No login needed. <a href="https://developer.spotify.com/dashboard" target="_blank" style="color:var(--accent)">Open the Spotify developer page</a>, create an app (any name, any redirect address such as https://example.com), then paste its Client ID and Client secret here.</div>'+UPDATER.section(updInfo)+'<div style="display:flex;justify-content:center;margin-top:16px"><button class="bsv" id="advc" style="flex:none;padding:10px 36px">Close</button></div>',()=>{
+ pop('<div style="font-size:18px;font-weight:500">Advanced settings</div><div class="sh" style="margin-top:14px">Folders the app uses</div>'+ADV.map(x=>'<div class="r" data-adv="'+x[0]+'" style="margin-top:8px;padding:10px 12px;background:var(--background)"><div style="min-width:0"><div class="t">'+x[1]+'</div><div class="s" style="word-break:break-all;white-space:normal">'+esc((ST.eff||{})[x[0]]||'')+'</div></div></div>').join('')+'<div class="nt">App folder (the app and its settings live here): '+esc((ST.eff||{}).app||'')+'</div><div class="sh" style="margin-top:18px">File types that count as songs</div><div style="display:flex;flex-wrap:wrap;gap:8px">'+ST.all.map(k=>{const on=ST.types.includes(k);return'<div class="ck'+(on?' on':'')+'" data-ty="'+k+'"><div class="bx">'+(on?CHK:'')+'</div>'+k.toUpperCase()+'</div>'}).join('')+'</div><div class="sh" style="margin-top:18px">When renaming</div><div style="display:flex;flex-wrap:wrap;gap:8px">'+[['date','Add the date automatically',ST.auto_date!==0],['album','Add the album automatically',ST.auto_album!==0]].map(x=>'<div class="ck'+(x[2]?' on':'')+'" data-au="'+x[0]+'"><div class="bx">'+(x[2]?CHK:'')+'</div>'+x[1]+'</div>').join('')+'</div><div class="nt">After a rename the app looks up the release date and the album of the renamed songs online, only where they are empty.</div><div class="sh" style="margin-top:18px">Tags</div><div style="display:flex;flex-direction:column;gap:8px">'+TAGS.map((t,j)=>{const n=D.filter(d=>!d.rn&&t[2](d)).length;return'<div class="ck'+(n?' on':'')+'" data-tag="'+j+'"><div class="bx">'+(n?CHK:'')+'</div>'+t[1]+' ('+n+')</div>'}).join('')+'</div><div class="sh" style="margin-top:18px">Last.fm key (optional)</div><input class="in" id="lfk2" autocomplete="off" placeholder="Helps Find similar songs" value="'+esc(ST.lastfm||'')+'"><div class="nt">A free key gives better similar-song results. <a href="https://www.last.fm/api/account/create" target="_blank" style="color:var(--accent)">Get one at last.fm</a>: sign in, give the app any name, and paste the API key here.</div><div class="sh" style="margin-top:18px">Spotify keys (optional)</div><input class="in" id="spi" autocomplete="off" placeholder="Client ID" value="'+esc(ST.sp_id||'')+'"><input class="in" id="sps" autocomplete="off" placeholder="Client secret" style="margin-top:8px" value="'+esc(ST.sp_secret||'')+'"><div class="nt">With these, Missing songs by artist also uses Spotify, which has the most complete list. No login needed. <a href="https://developer.spotify.com/dashboard" target="_blank" style="color:var(--accent)">Open the Spotify developer page</a>, create an app (any name, any redirect address such as https://example.com), then paste its Client ID and Client secret here.</div>'+UPDATER.section(updInfo)+'<div style="display:flex;justify-content:center;margin-top:16px"><button class="bsv" id="advc" style="flex:none;padding:10px 36px">Close</button></div>',()=>{
   $('advc').onclick=()=>{md.style.display='none'};UPDATER.bind(cd);cd.querySelectorAll('[data-adv]').forEach(r=>r.onclick=()=>advEdit(r.dataset.adv));
+  cd.querySelectorAll('[data-tag]').forEach(c=>c.onclick=()=>tagSheet(TAGS[+c.dataset.tag]));
   cd.querySelectorAll('[data-au]').forEach(c=>c.onclick=()=>{const k='auto_'+c.dataset.au;ST[k]=ST[k]===0?1:0;api('/api/settings',{[k]:ST[k]});advSet()});
   cd.querySelectorAll('[data-ty]').forEach(c=>c.onclick=()=>{const k=c.dataset.ty;if(ST.types.includes(k)&&ST.types.length==1){toast('Keep at least one file type');return}ST.types=ST.types.includes(k)?ST.types.filter(x=>x!=k):[...ST.types,k];api('/api/settings',{types:ST.types}).then(()=>load());advSet()});
   $('lfk2').onchange=e=>{ST.lastfm=e.target.value.trim();api('/api/settings',{lastfm:ST.lastfm}).then(()=>toast('Saved'))};$('spi').onchange=e=>{ST.sp_id=e.target.value.trim();api('/api/settings',{sp_id:ST.sp_id}).then(()=>toast('Saved'))};$('sps').onchange=e=>{ST.sp_secret=e.target.value.trim();api('/api/settings',{sp_secret:ST.sp_secret}).then(()=>toast('Saved'))}})}
@@ -4827,7 +4900,7 @@ async function autoFill(names){const wy=ST.auto_date!==0,wa=ST.auto_album!==0;if
  await dateMark(D.filter(d=>!d.rn&&d.ma=='1'&&d.p&&set.has(stem(d.p.split('/').pop()))));
  const idx=D.map((d,i)=>i).filter(i=>{const d=D[i];return!d.rn&&d.ma=='1'&&d.p&&set.has(stem(d.p.split('/').pop()))&&((wy&&badY(d.y))||(wa&&!String(d.al||'').trim()))});if(!idx.length)return;
  const byA=new Map();idx.forEach(i=>{const d=D[i],t=String(d.t||''),j=t.lastIndexOf(' - '),a=(d.a&&d.a!=='Unknown'?d.a:(j>0?t.slice(j+3).split(', ')[0]:''))||'';const k=skel(a);if(!byA.has(k))byA.set(k,{a,L:[]});byA.get(k).L.push(i)});
- const A=[...byA.values()],L=[];let n=0;const work=async()=>{while(n<A.length){const g=A[n++];let data=null;if(g.a)try{data=await discGet2(g.a,true)}catch(e){}g.L.forEach(i=>{const d=D[i];let ch=false;if(wy&&badY(d.y)){const y=yearFor(d,data);if(y){d.y=y;ch=true}}if(wa&&!String(d.al||'').trim()){const al=albumFor(d,data);if(al){d.al=al;ch=true}}if(ch)L.push(d)})}};
+ const A=[...byA.values()],L=[];let n=0;const work=async()=>{while(n<A.length){const g=A[n++];let data=null;if(g.a)try{data=await discGet2(g.a,true,1)}catch(e){}g.L.forEach(i=>{const d=D[i];let ch=false;if(wy&&badY(d.y)){const y=yearFor(d,data);if(y){d.y=y;ch=true}}if(wa&&!String(d.al||'').trim()){const al=albumFor(d,data);if(al){d.al=al;ch=true}}if(ch)L.push(d)})}};
  await Promise.all([work(),work(),work()]);const R=D.filter(d=>!d.rn&&d.ma=='1'&&d.p&&set.has(stem(d.p.split('/').pop())));if(!L.length){await dateMark(R);return}if(await persist(L,true)){await dateMark(R);render();toast('Album or date added to '+L.length+(L.length==1?' song':' songs'))}}
 function revRows(){const by=pmap(),seen=new Set(),fail=[],tg=[];(page.rev||[]).forEach(x=>{const i=by.get(x.path);if(i!==undefined&&!seen.has(i)){seen.add(i);fail.push(i)}});D.forEach((d,i)=>{if(!d.rn&&d.ma=='review'&&!seen.has(i)){seen.add(i);tg.push(i)}});return{fail,tg}}
 function rnReview(){const g=revRows(),rowR=i=>'<div class="r'+((open()&&i===cur)||ps.has(i)?' sel':'')+(page.chk&&D[i].dr?' dv':'')+'" data-i="'+i+'">'+tl(0,D[i].p)+'<div style="min-width:0"><div class="t">'+esc(get(i,'t'))+'</div><div class="s">'+esc(get(i,'a'))+'</div></div></div>';
